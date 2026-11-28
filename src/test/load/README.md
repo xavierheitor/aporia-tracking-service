@@ -105,6 +105,16 @@ Variáveis obrigatórias:
 Restringir as permissões do arquivo a 0600.
 Nunca versionar credenciais.
 
+
+Provisionar extensões compartilhadas
+
+```bash
+docker compose --profile test exec -T postgres-test \
+    sh -c 'psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <<'SQL'
+CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA public;
+CREATE EXTENSION IF NOT EXISTS btree_gist WITH SCHEMA public;
+SQL
+
 Aplicar as migrations:
 
 ```bash

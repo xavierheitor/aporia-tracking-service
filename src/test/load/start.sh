@@ -44,6 +44,27 @@ docker compose --profile test up -d \
 
 POSTGRES_ID="$(docker compose --profile test ps -q postgres-test)"
 
+# Confere se as extensões compartilhadas estão no schema public.
+EXTENSION_STATUS="$(docker compose --profile test exec -T \
+    postgres-test \
+    psql -X -At \
+    -U "$TRACKING_TEST_DB_USER" \
+    -d aporia_tracking_test \
+    -v ON_ERROR_STOP=1 \
+    -c "
+        SELECT count(*)
+        FROM pg_extension e
+        JOIN pg_namespace n
+            ON n.oid = e.extnamespace
+        WHERE e.extname IN ('postgis', 'btree_gist')
+          AND n.nspname = 'public'
+    ")"
+
+if [[ "$EXTENSION_STATUS" != "2" ]]; then
+    echo "PostGIS and btree_gist must be installed in public"
+    exit 1
+fi
+
 # Confere que as dez migrations do schema de benchmark foram aplicadas.
 SCHEMA_STATUS="$(docker compose --profile test exec -T \
     postgres-test \

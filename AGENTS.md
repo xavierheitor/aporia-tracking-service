@@ -80,3 +80,17 @@ Quando faltarem evidências sobre um protocolo ou sua operação segura, identif
 - Never claim verification without execution evidence.
 - Report which skills and tools were used.
 - Report unavailable tools and validation failures.
+
+## Gerenciamento de recursos e ambientes
+
+- Ao substituir ou renomear bancos, schemas, containers,
+  volumes ou redes, identificar os recursos obsoletos.
+- Remover recursos descartáveis após validar a substituição.
+- Não manter infraestrutura legada sem finalidade explícita.
+- Preservar dados e backups necessários antes de remover
+  recursos persistentes.
+- Nunca executar limpeza global indiscriminada do Docker.
+- Manter ambientes de desenvolvimento, testes e produção
+  devidamente isolados.
+- Provisionar extensões PostgreSQL compartilhadas no schema
+  public antes das migrations de schemas isolados.
