@@ -4,56 +4,65 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
-import software.aporia.tracking.protocol.suntech.FirmwareVersionRequest;
+import software.aporia.tracking.protocol.suntech.SuntechCommandValidator;
 
 /**
- * Persiste comandos por tenant e dispositivo e controla a idempotência das
- * solicitações de firmware.
+ * Persiste comandos por tenant e dispositivo e controla a idempotência das solicitações de firmware.
  *
- * <p>A entrada pública exige transação aberta, bloqueia a linha do dispositivo e mantém o bloqueio até o
- * commit, serializando idempotência, capacidade da fila e inserção. Cada solicitação carrega solicitante e
- * chave de requisição para auditoria e para o índice único que a torna repetível com segurança.</p>
+ * <p>
+ * A entrada pública exige transação aberta, bloqueia a linha do dispositivo e mantém o bloqueio até o commit,
+ * serializando idempotência, capacidade da fila e inserção. Cada solicitação carrega solicitante e chave de requisição
+ * para auditoria e para o índice único que a torna repetível com segurança.
+ * </p>
  */
 public final class DeviceCommandRepository {
 
     /**
-     * Sob o bloqueio do dispositivo, reaproveita a requisição idempotente ou cria a
-     * consulta de firmware auditada na transação aberta.
+     * Sob o bloqueio do dispositivo, reaproveita a requisição idempotente ou cria a consulta de firmware auditada na
+     * transação aberta.
      *
-     * <p>A chave de idempotência é o par ({@code requested_by}, {@code request_key}) dentro do tenant e do
-     * dispositivo, coerente com o índice {@code uq_commands_request}. A repetição é verificada antes da
-     * capacidade, que conta somente comandos {@code queued} e recusa o décimo primeiro. Um dispositivo
-     * desabilitado, de outro tenant ou de protocolo diferente de {@code suntech} resulta em vazio. O prazo do
-     * comando é de 120 segundos e o chamador deve confirmar a transação.</p>
+     * <p>
+     * A chave de idempotência é o par ({@code requested_by}, {@code request_key}) dentro do tenant e do dispositivo,
+     * coerente com o índice {@code uq_commands_request}. A repetição é verificada antes da capacidade, que conta
+     * somente comandos {@code queued} e recusa o décimo primeiro. Um dispositivo desabilitado, de outro tenant ou de
+     * protocolo diferente de {@code suntech} resulta em vazio. O prazo do comando é de 120 segundos e o chamador deve
+     * confirmar a transação.
+     * </p>
      *
      * @param connection  conexão JDBC usada pelo chamador
      * @param tenantId    identificador do tenant que delimita a operação
      * @param deviceId    identificador do equipamento cadastrado
      * @param principalId identificador do solicitante auditado
      * @param requestKey  chave que identifica repetições da mesma solicitação
-     * @return UUID da solicitação criada ou existente, ou vazio para dispositivo
-     *         inelegível
+     * @return UUID da solicitação criada ou existente, ou vazio para dispositivo inelegível
      * @throws SQLException          se a operação JDBC falhar
-     * @throws QueueFullException    se a fila já contiver dez consultas pendentes
-     *                               para o equipamento
+     * @throws QueueFullException    se a fila já contiver dez consultas pendentes para o equipamento
      * @throws IllegalStateException se a conexão usar autocommit
      * @throws NullPointerException  se algum identificador obrigatório for nulo
      */
-    public Optional<UUID> enqueueFirmwareVersion(Connection connection, UUID tenantId, UUID deviceId,
-            UUID principalId, UUID requestKey) throws SQLException {
+    public Optional<UUID> enqueueCommand(
+            Connection connection,
+            UUID tenantId,
+            UUID deviceId,
+            UUID principalId,
+            UUID requestKey,
+            byte[] payload) throws SQLException {
         Objects.requireNonNull(connection);
         Objects.requireNonNull(tenantId);
         Objects.requireNonNull(deviceId);
         Objects.requireNonNull(principalId);
         Objects.requireNonNull(requestKey);
+        Objects.requireNonNull(payload, "payload");
+
         if (connection.getAutoCommit())
             throw new IllegalStateException("ENQUEUE_REQUIRES_TRANSACTION");
-        // O protocolo e a habilitação delimitam o dispositivo válido; FOR UPDATE
-        // serializa as operações desta linha até o commit.
+        // O protocolo e a habilitação delimitam o dispositivo válido; FOR UPDATE serializa as operações desta linha até
+        // o commit.
         try (var statement = connection.prepareStatement("""
                 SELECT identity FROM devices WHERE tenant_id=? AND id=? AND protocol='suntech'
                 AND enabled FOR UPDATE
@@ -63,8 +72,7 @@ public final class DeviceCommandRepository {
             try (var row = statement.executeQuery()) {
                 if (!row.next())
                     return Optional.empty();
-                // O bloqueio da linha serializa a verificação de idempotência e do limite da
-                // fila até o commit.
+                // O bloqueio da linha serializa a verificação de idempotência e do limite da fila até o commit.
                 try (var previous = connection.prepareStatement("""
                         SELECT id FROM device_commands WHERE tenant_id=? AND device_id=?
                         AND requested_by=? AND request_key=?
@@ -78,8 +86,7 @@ public final class DeviceCommandRepository {
                             return Optional.of(ids.getObject(1, UUID.class));
                     }
                 }
-                // A capacidade considera apenas comandos ainda na fila; reservas e
-                // envios não ocupam vaga.
+                // A capacidade considera apenas comandos ainda na fila; reservas e envios não ocupam vaga.
                 try (var capacity = connection.prepareStatement("""
                         SELECT count(*) FROM device_commands WHERE tenant_id=? AND device_id=? AND status='queued'
                         """)) {
@@ -91,9 +98,31 @@ public final class DeviceCommandRepository {
                             throw new QueueFullException();
                     }
                 }
-                byte[] payload = FirmwareVersionRequest.encode(row.getString(1));
-                return Optional.of(enqueue(connection, tenantId, deviceId, "suntech", payload,
-                        Instant.now().plusSeconds(120), principalId, requestKey));
+
+                String identity = row.getString("identity");
+                var validator = new SuntechCommandValidator();
+                validator.validate(payload, identity);
+
+                byte[] normalizedPayload = payload;
+
+                if (payload[payload.length - 1] != '\r') {
+                    normalizedPayload = Arrays.copyOf(
+                            payload,
+                            payload.length + 1);
+
+                    normalizedPayload[normalizedPayload.length - 1] = '\r';
+                }
+
+                return Optional.of(
+                        enqueue(
+                                connection,
+                                tenantId,
+                                deviceId,
+                                "suntech",
+                                normalizedPayload,
+                                Instant.now().plusSeconds(120),
+                                principalId,
+                                requestKey));
             }
         }
     }
@@ -101,8 +130,9 @@ public final class DeviceCommandRepository {
     /**
      * Indica que o dispositivo atingiu o limite de consultas enfileiradas.
      *
-     * <p>É não verificada para que a recusa de capacidade siga o mesmo caminho de erro das demais rejeições
-     * de entrada.</p>
+     * <p>
+     * É não verificada para que a recusa de capacidade siga o mesmo caminho de erro das demais rejeições de entrada.
+     * </p>
      */
     public static final class QueueFullException extends IllegalStateException {
         /** Versão da forma serializada desta exceção. */
@@ -111,13 +141,13 @@ public final class DeviceCommandRepository {
     }
 
     /**
-     * Persiste o comando no escopo do dispositivo habilitado e preserva os dados de
-     * auditoria quando fornecidos.
+     * Persiste o comando no escopo do dispositivo habilitado e preserva os dados de auditoria quando fornecidos.
      *
-     * <p>Valida protocolo não vazio, payload entre 1 e 8192 bytes e prazo futuro. O {@code INSERT ... SELECT}
-     * repete o escopo de tenant, dispositivo, protocolo e habilitação, além de derivar tenant e protocolo do
-     * cadastro; zero linhas inseridas indicam dispositivo desconhecido ou desabilitado. Não confirma a
-     * transação.</p>
+     * <p>
+     * Valida protocolo não vazio, payload entre 1 e 8192 bytes e prazo futuro. O {@code INSERT ... SELECT} repete o
+     * escopo de tenant, dispositivo, protocolo e habilitação, além de derivar tenant e protocolo do cadastro; zero
+     * linhas inseridas indicam dispositivo desconhecido ou desabilitado. Não confirma a transação.
+     * </p>
      *
      * @param connection  conexão JDBC usada pelo chamador
      * @param tenantId    identificador do tenant que delimita a operação
@@ -129,13 +159,19 @@ public final class DeviceCommandRepository {
      * @param requestKey  chave que identifica repetições da mesma solicitação
      * @return UUID do comando inserido
      * @throws SQLException             se a operação JDBC falhar
-     * @throws IllegalArgumentException se protocolo, payload ou prazo forem
-     *                                  inválidos, ou se o dispositivo não for
+     * @throws IllegalArgumentException se protocolo, payload ou prazo forem inválidos, ou se o dispositivo não for
      *                                  elegível
      * @throws NullPointerException     se um argumento obrigatório for nulo
      */
-    private UUID enqueue(Connection connection, UUID tenantId, UUID deviceId, String protocol,
-            byte[] payload, Instant expiresAt, UUID principalId, UUID requestKey) throws SQLException {
+    private UUID enqueue(
+            Connection connection,
+            UUID tenantId,
+            UUID deviceId,
+            String protocol,
+            byte[] payload,
+            Instant expiresAt,
+            UUID principalId,
+            UUID requestKey) throws SQLException {
         Objects.requireNonNull(connection);
         Objects.requireNonNull(tenantId);
         Objects.requireNonNull(deviceId);
@@ -157,8 +193,8 @@ public final class DeviceCommandRepository {
 
         UUID commandId = UUID.randomUUID();
 
-        // O cadastro é a fonte de tenant e protocolo; o SELECT impede inserir um
-        // comando para dispositivo ausente, de outro tenant ou desabilitado.
+        // O cadastro é a fonte de tenant e protocolo; o SELECT impede inserir um comando para dispositivo ausente, de
+        // outro tenant ou desabilitado.
         String sql = """
                 INSERT INTO device_commands (
                     id,

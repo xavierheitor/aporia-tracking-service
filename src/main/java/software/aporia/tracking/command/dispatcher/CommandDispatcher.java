@@ -12,8 +12,9 @@ import javax.sql.DataSource;
 import org.jspecify.annotations.NonNull;
 import org.slf4j.LoggerFactory;
 
+import software.aporia.tracking.command.CommandExecutionPolicy;
 import software.aporia.tracking.observability.metrics.CommandMetrics;
-import software.aporia.tracking.protocol.suntech.FirmwareVersionRequest;
+import software.aporia.tracking.protocol.CommandValidatorRegistry;
 import software.aporia.tracking.storage.command.DeviceCommandDispatchRepository.Failure;
 import software.aporia.tracking.storage.command.DeviceCommandDispatchRepository;
 import software.aporia.tracking.storage.command.DeviceCommandRecoveryRepository;
@@ -77,14 +78,20 @@ public final class CommandDispatcher {
     /** Métricas de tentativa, escrita e recuperação. */
     private final CommandMetrics metrics;
 
+    /** Registro de validadores de comandos por protocolo. */
+    private final CommandValidatorRegistry commandValidators;
+
+    private final CommandExecutionPolicy executionPolicy;
+
     /**
      * Vincula a fila e o transporte ao proprietário responsável pelas tentativas deste emissor.
      *
-     * @param dataSource fonte de conexões JDBC para a operação
-     * @param repository repositório que controla a reserva e suas transições
-     * @param transport  canal usado para alcançar a sessão do dispositivo
-     * @param owner      proprietário do envio, cujo monitor serializa as rodadas
-     * @param metrics    métricas de tentativa, escrita e recuperação
+     * @param dataSource        fonte de conexões JDBC para a operação
+     * @param repository        repositório que controla a reserva e suas transições
+     * @param transport         canal usado para alcançar a sessão do dispositivo
+     * @param owner             proprietário do envio, cujo monitor serializa as rodadas
+     * @param metrics           métricas de tentativa, escrita e recuperação
+     * @param commandValidators registro de validadores de comandos por protocolo
      * @throws NullPointerException se qualquer dependência for nula
      */
     public CommandDispatcher(
@@ -92,13 +99,16 @@ public final class CommandDispatcher {
             DeviceCommandDispatchRepository repository,
             CommandTransport transport,
             DispatchOwner owner,
-            CommandMetrics metrics) {
+            CommandMetrics metrics,
+            CommandValidatorRegistry commandValidators,
+            CommandExecutionPolicy executionPolicy) {
         this.dataSource = Objects.requireNonNull(dataSource);
         this.repository = Objects.requireNonNull(repository);
         this.transport = Objects.requireNonNull(transport);
         this.owner = Objects.requireNonNull(owner);
         this.metrics = Objects.requireNonNull(metrics);
-
+        this.commandValidators = Objects.requireNonNull(commandValidators);
+        this.executionPolicy = Objects.requireNonNull(executionPolicy);
     }
 
     /**
@@ -204,8 +214,11 @@ public final class CommandDispatcher {
             DeviceCommandDispatchRepository.ClaimedCommand command,
             CommandTransport.Endpoint session,
             UUID ownerId) throws SQLException {
-        if (!session.protocol().equals(command.protocol())
-                || !FirmwareVersionRequest.permits(command.protocol(), session.identity(), command.payload())) {
+        if (!isCommandValid(command, session)
+                || !executionPolicy.permits(
+                        command.protocol(),
+                        session.identity(),
+                        command.payload())) {
             // A recusa é persistida na mesma transação da reserva.
             return Optional.of(
                     repository.finishFailure(c, command, Failure.COMMAND_POLICY_DENIED)
@@ -342,6 +355,33 @@ public final class CommandDispatcher {
         } finally {
             metrics.recordTcpWriteDuration(
                     System.nanoTime() - startedAt);
+        }
+    }
+
+    /**
+     * Verifica a compatibilidade do comando com o protocolo e a identidade da sessão selecionada.
+     *
+     * @param command comando reservado
+     * @param session sessão selecionada
+     * @return verdadeiro quando o comando é sintaticamente válido
+     */
+    private boolean isCommandValid(
+            DeviceCommandDispatchRepository.ClaimedCommand command,
+            CommandTransport.Endpoint session) {
+        if (!session.protocol().equals(command.protocol())) {
+            return false;
+        }
+
+        try {
+            commandValidators.validate(
+                    command.protocol(),
+                    command.payload(),
+                    session.identity());
+
+            return true;
+
+        } catch (IllegalArgumentException error) {
+            return false;
         }
     }
 }
