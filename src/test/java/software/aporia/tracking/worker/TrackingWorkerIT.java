@@ -6,17 +6,48 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import org.junit.jupiter.api.Test;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+
+import software.aporia.tracking.observability.metrics.WorkerMetrics;
+import software.aporia.tracking.protocol.DecoderRegistry;
+import software.aporia.tracking.protocol.suntech.SuntechDecoder;
+import software.aporia.tracking.protocol.teltonika.TeltonikaAvl;
 import software.aporia.tracking.support.TestDatabase;
 import software.aporia.tracking.support.TestFixtures;
 
 /** Verifica a rejeição de um pacote cuja identidade diverge da identidade cadastrada. */
 class TrackingWorkerIT {
+
+    /** Registro isolado para observar os contadores de cada cenário. */
+    private SimpleMeterRegistry meterRegistry;
+    /** Métricas do worker ligadas ao registro acima. */
+    private WorkerMetrics metrics;
+    /** Decodificadores Suntech e Teltonika disponíveis ao worker. */
+    private DecoderRegistry decoderRegistry;
+
+    /** Prepara métricas isoladas e os dois decodificadores usados pelo worker. */
+    @BeforeEach
+    void setUpWorkerDependencies() {
+        meterRegistry = new SimpleMeterRegistry();
+        metrics = new WorkerMetrics(meterRegistry);
+        decoderRegistry = new DecoderRegistry(List.of(
+                new SuntechDecoder(), new TeltonikaAvl()));
+    }
+
+    /** Fecha o registro de métricas para não vazar estado entre testes. */
+    @AfterEach
+    void closeMeterRegistry() {
+        meterRegistry.close();
+    }
 
     /**
      * Rejeita o pacote cuja identidade decodificada diverge da identidade cadastrada.
@@ -28,16 +59,16 @@ class TrackingWorkerIT {
             throws Exception {
 
         try (
-                //cria a conexão com o banco de testes
-                var dataSource = TestDatabase.createDataSource(); //cria os recursos para testar
-                 var fixtures = new TestFixtures(
+                // DataSource isolado do banco de testes e fixture do dispositivo cadastrado.
+                var dataSource = TestDatabase.createDataSource();
+                var fixtures = new TestFixtures(
                         dataSource,
                         "1234567890"
                 )) {
-            //cria um uuid aleatorio para id 
             UUID packetId = UUID.randomUUID();
 
-            //payload mock
+            // ALV é uma mensagem Suntech sem posição, mas declara outra identidade
+            // (9999999999) diferente da cadastrada (1234567890).
             byte[] payload = ("ALV;9999999999\r").getBytes(StandardCharsets.US_ASCII);
 
             String hash = HexFormat.of().formatHex(
@@ -45,7 +76,7 @@ class TrackingWorkerIT {
                             .digest(payload)
             );
 
-            // Inserir o pacote no banco de testes.
+            // Insere o pacote diretamente na fila, como o gateway faria após a recepção.
             try (Connection connection
                     = dataSource.getConnection()) {
 
@@ -77,15 +108,17 @@ class TrackingWorkerIT {
                 }
             }
 
-            // Executar o worker.
+            // O worker deve consumir o pacote e comparar a identidade decodificada.
             TrackingWorker worker = new TrackingWorker(
                     dataSource,
-                    fixtures.tenantId()
-            );
+                    fixtures.tenantId(), decoderRegistry, metrics);
 
             assertTrue(worker.processOne());
+            assertEquals(1.0, meterRegistry.get("tracking.packets.rejected").counter().count());
+            assertEquals(0.0, meterRegistry.get("tracking.packets.processed").counter().count());
+            assertEquals(1L, meterRegistry.get("tracking.packet.processing").timer().count());
 
-            // Verificar a rejeição.
+            // Confere o estado final: rejeitado, com uma tentativa contabilizada.
             try (Connection connection
                     = dataSource.getConnection()) {
 

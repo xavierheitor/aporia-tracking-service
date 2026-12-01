@@ -24,6 +24,16 @@ Consulte o [README](README.md) para arquitetura e validação, o [guia do gatewa
 14. **Segurança do TCP:** validar sessão/identidade, considerar substituição concorrente, escrita parcial e fechamento do socket. `Socket.write()` não fornece confirmação da aplicação remota.
 15. **Testes precisam deixar o banco limpo.** `TestFixtures.close()` exclui dependências antes de pais, incluindo `device_command_responses` e `device_commands`, dentro de transação. Usar identidades de dispositivo únicas por teste ou estratégia determinística segura.
 
+## Código de produção e isolamento dos testes
+
+- Não introduzir construtores, sobrecargas, métodos, flags ou caminhos de execução exclusivamente para suportar testes. Sobrecargas continuam válidas quando possuem finalidade real em produção.
+- Dependências de produção devem ser explícitas e injetadas.
+- Os testes são responsáveis por configurar suas dependências, fixtures, mocks e infraestrutura.
+- Não introduzir dependências implícitas de fallback para preservar compatibilidade com testes existentes.
+- Quando um contrato de produção mudar, atualizar os testes correspondentes.
+- Infraestrutura específica de testes deve permanecer em `src/test`.
+- O comportamento de produção não deve depender de a aplicação estar executando em ambiente de teste.
+
 ## Alterações no dispatcher
 
 Preserve o contrato descrito no [fluxo do dispatcher](docs/arquitetura.md#do-comando-ao-rastreador). A transição confirmada para `transmitting` inicia a tentativa de envio. Uma reserva em `sending` pode expirar. A recuperação de uma transmissão com proprietário exige exclusividade sobre o arquivo do emissor. O tempo decorrido, sozinho, é insuficiente para revogar uma tentativa em curso.
@@ -49,3 +59,38 @@ Evitar uma sequência interminável de “etapas” artificiais. Organizar o tra
 Use somente `aporia_tracking_test` nos testes de integração. Antes de aplicar migrations, confirme URL, usuário e nome do banco. Os testes JDBC criam um schema isolado por JVM. Preserve o isolamento ao adicionar cenários de recuperação global ou concorrência. Nunca execute `flyway:clean` em ambiente compartilhado ou de produção.
 
 Quando faltarem evidências sobre um protocolo ou sua operação segura, identifique a lacuna e peça o manual ou a captura correspondente.
+
+
+## Engineering Workflow
+
+- Discover and load relevant skills before starting a task.
+- Use Superpowers for non-trivial implementations,
+  architectural changes, debugging and code reviews.
+- Use available code indexing tools before performing
+  broad repository searches.
+- Use Context7 to verify unfamiliar or version-specific
+  APIs and framework documentation.
+- Follow existing architectural patterns.
+- Avoid unnecessary abstractions and overengineering.
+- Document significant architectural decisions.
+- Write meaningful comments explaining why, not what.
+- Review security, performance and maintainability.
+- Run relevant tests and static analysis before
+  declaring a task complete.
+- Never claim verification without execution evidence.
+- Report which skills and tools were used.
+- Report unavailable tools and validation failures.
+
+## Gerenciamento de recursos e ambientes
+
+- Ao substituir ou renomear bancos, schemas, containers,
+  volumes ou redes, identificar os recursos obsoletos.
+- Remover recursos descartáveis após validar a substituição.
+- Não manter infraestrutura legada sem finalidade explícita.
+- Preservar dados e backups necessários antes de remover
+  recursos persistentes.
+- Nunca executar limpeza global indiscriminada do Docker.
+- Manter ambientes de desenvolvimento, testes e produção
+  devidamente isolados.
+- Provisionar extensões PostgreSQL compartilhadas no schema
+  public antes das migrations de schemas isolados.

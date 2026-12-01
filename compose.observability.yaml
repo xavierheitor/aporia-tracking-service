@@ -1,0 +1,320 @@
+# Infraestrutura de observabilidade: Prometheus, Grafana, Alertmanager, Loki,
+# Alloy e, opcionalmente, GlitchTip. Aplicação e observabilidade são projetos
+# Compose independentes que se encontram na rede externa aporia-observability.
+name: aporia-observability
+
+# Modelo comum: reinício, rede de observabilidade, limites de log e
+# no-new-privileges.
+x-observability: &observability
+
+  restart: unless-stopped
+
+  security_opt:
+    - no-new-privileges:true
+
+  networks:
+    - observability
+
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+
+services:
+
+  # Coleta as métricas do Actuator e avalia as regras versionadas.
+  prometheus:
+    <<: *observability
+
+    image: prom/prometheus:v3.16.0
+
+    user: "${OBSERVABILITY_UID:-1000}:${OBSERVABILITY_GID:-1000}"
+
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${PROMETHEUS_RETENTION_TIME:-30d}
+      - --storage.tsdb.retention.size=${PROMETHEUS_RETENTION_SIZE:-5GB}
+
+    ports:
+      - "${OBSERVABILITY_PUBLISH_ADDRESS:-127.0.0.1}:${PROMETHEUS_PORT:-9090}:9090"
+
+    volumes:
+      - ./docker/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./docker/observability/prometheus/rules:/etc/prometheus/rules:ro
+      - ./runtime/observability/prometheus:/prometheus
+
+    secrets:
+      - tracking_monitoring_password
+
+    mem_limit: 768m
+    cpus: 1.0
+
+
+  # Painéis provisionados por arquivo; não depende de configuração manual.
+  grafana:
+    <<: *observability
+
+    image: grafana/grafana:13.3.2
+
+    environment:
+
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?required}
+
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+
+    ports:
+      - "${OBSERVABILITY_PUBLISH_ADDRESS:-127.0.0.1}:${GRAFANA_PORT:-3000}:3000"
+
+    volumes:
+      - grafana-data:/var/lib/grafana
+
+      - ./docker/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+
+      - ./docker/observability/grafana/dashboards:/var/lib/grafana/dashboards/tracking:ro
+
+    mem_limit: 512m
+    cpus: 1.0
+
+
+  # Recebe os alertas do Prometheus; os canais externos são configurados no deploy.
+  alertmanager:
+    <<: *observability
+
+    image: prom/alertmanager:v0.35.1
+
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+
+    ports:
+      - "${OBSERVABILITY_PUBLISH_ADDRESS:-127.0.0.1}:${ALERTMANAGER_PORT:-9093}:9093"
+
+    volumes:
+      - ./docker/observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - alertmanager-data:/alertmanager
+
+    mem_limit: 128m
+    cpus: 0.5
+
+  # Armazena os logs JSON coletados pelo Alloy.
+  loki:
+    <<: *observability
+
+    image: grafana/loki:3.7.10
+
+    command:
+      - -config.file=/etc/loki/loki.yml
+
+    volumes:
+      - ./docker/observability/loki/loki.yml:/etc/loki/loki.yml:ro
+      - loki-data:/loki
+
+    mem_limit: 768m
+    cpus: 1.0
+
+
+  # Coleta logs dos contêineres e encaminha ao Loki. O acesso ao Docker é
+  # feito por um socket proxy somente leitura.
+  alloy:
+    <<: *observability
+
+    image: grafana/alloy:v1.22.0
+
+    user: "473:473"
+
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+
+    ports:
+      - "127.0.0.1:12345:12345"
+
+    volumes:
+      - ./docker/observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - alloy-data:/var/lib/alloy/data
+
+    networks:
+      - observability
+      - docker-api
+
+    depends_on:
+      docker-socket-proxy:
+        condition: service_started
+
+    cap_drop:
+      - ALL
+
+    read_only: true
+
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=32m
+
+    mem_limit: 512m
+    cpus: 0.5
+  # Banco próprio do GlitchTip (perfil opcional glitchtip).
+  glitchtip-postgres:
+    <<: *observability
+
+    image: postgres:17-alpine
+
+    profiles: [glitchtip]
+
+    environment:
+      POSTGRES_DB: ${GLITCHTIP_DB_NAME:-glitchtip}
+      POSTGRES_USER: ${GLITCHTIP_DB_USER:-glitchtip}
+      POSTGRES_PASSWORD: ${GLITCHTIP_DB_PASSWORD:-}
+
+    volumes:
+      - glitchtip-postgres-data:/var/lib/postgresql/data
+
+    networks:
+      - glitchtip-backend
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+    mem_limit: 256m
+    cpus: 0.5
+
+    stop_grace_period: 30s
+
+
+  # Rastreamento de exceções compatível com Sentry (perfil opcional glitchtip).
+  glitchtip:
+    <<: *observability
+
+    image: glitchtip/glitchtip:7.0.0
+
+    profiles: [glitchtip]
+
+    environment:
+      DATABASE_URL: postgresql://${GLITCHTIP_DB_USER:-glitchtip}:${GLITCHTIP_DB_PASSWORD:-}@glitchtip-postgres:5432/${GLITCHTIP_DB_NAME:-glitchtip}
+
+      SECRET_KEY: ${GLITCHTIP_SECRET_KEY:-}
+
+      GLITCHTIP_DOMAIN: ${GLITCHTIP_DOMAIN:-http://localhost:8000}
+      ALLOWED_HOSTS: "${GLITCHTIP_ALLOWED_HOSTS:-localhost,127.0.0.1,glitchtip}"
+
+      DEFAULT_FROM_EMAIL: glitchtip@localhost
+      EMAIL_URL: consolemail://
+
+      VALKEY_URL: ""
+
+      SERVER_ROLE: all_in_one
+      GLITCHTIP_EMBED_WORKER: "true"
+
+      GRANIAN_WORKERS: "1"
+      VTASKS_CONCURRENCY: "2"
+      DATABASE_POOL_MAX_SIZE: "5"
+
+      LOG_LEVEL: WARNING
+
+    depends_on:
+      glitchtip-postgres:
+        condition: service_healthy
+
+    ports:
+      - "127.0.0.1:${GLITCHTIP_PORT:-8000}:8000"
+
+    volumes:
+      - glitchtip-uploads:/code/uploads
+
+    networks:
+      - observability
+      - glitchtip-backend
+
+    mem_limit: 512m
+    cpus: 1.0
+
+    stop_grace_period: 60s
+
+  # Expõe apenas leitura do Docker socket ao Alloy.
+  docker-socket-proxy:
+    <<: *observability
+
+    image: tecnativa/docker-socket-proxy:0.3.0
+
+    environment:
+      CONTAINERS: "1"
+      NETWORKS: "1"
+      PING: "1"
+      VERSION: "1"
+      EVENTS: "0"
+
+      POST: "0"
+      AUTH: "0"
+      BUILD: "0"
+      COMMIT: "0"
+      CONFIGS: "0"
+      EXEC: "0"
+      IMAGES: "0"
+      INFO: "0"
+      NODES: "0"
+      PLUGINS: "0"
+      SECRETS: "0"
+      SERVICES: "0"
+      SWARM: "0"
+      SYSTEM: "0"
+      TASKS: "0"
+      VOLUMES: "0"
+
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+    networks:
+      - docker-api
+
+    mem_limit: 64m
+    cpus: 0.25
+networks:
+
+  # Compartilhada com gateway, worker e monitor.
+  observability:
+    name: aporia-observability
+    external: true
+
+  # Redes internas: sem rota para fora, usadas pelo banco do GlitchTip e pelo
+  # proxy do Docker.
+  glitchtip-backend:
+    driver: bridge
+    internal: true
+
+  docker-api:
+    driver: bridge
+    internal: true
+
+volumes:
+
+  grafana-data:
+
+  alertmanager-data:
+
+  loki-data:
+
+  alloy-data:
+
+  glitchtip-postgres-data:
+
+  glitchtip-uploads:
+
+
+secrets:
+
+  tracking_monitoring_password:
+    file: ./runtime/observability/secrets/tracking-monitoring-password

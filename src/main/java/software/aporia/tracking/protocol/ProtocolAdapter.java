@@ -1,5 +1,7 @@
 package software.aporia.tracking.protocol;
 
+import org.jspecify.annotations.NonNull;
+
 /**
  * Define a detecção e a abertura de sessões de um protocolo e a descrição de equipamentos a
  * partir de quadros reconhecidos.
@@ -7,6 +9,9 @@ package software.aporia.tracking.protocol;
  * <p>O adaptador pode ser compartilhado entre conexões. O estado que muda a cada
  * leitura deve ficar na sessão criada por {@link #newSession()}, exclusiva do socket.
  * A detecção pelo primeiro byte seleciona um candidato; não valida a mensagem inteira.</p>
+ *
+ * <p>A versão devolvida por {@link #decoderVersion()} é gravada com o pacote e precisa encontrar um {@link
+ * TelemetryDecoder} correspondente no worker.</p>
  */
 public interface ProtocolAdapter {
 
@@ -15,7 +20,7 @@ public interface ProtocolAdapter {
      *
      * @return identificador do protocolo desta implementação
      */
-    String protocolId();
+    @NonNull String protocolId();
 
     /**
      * Versão gravada com os bytes brutos para orientar o processamento posterior.
@@ -38,6 +43,8 @@ public interface ProtocolAdapter {
      *
      * @param frame quadro recebido para interpretação ou ingestão
      * @return metadados que podem compor a pendência de autorização
+     * @throws IllegalArgumentException se o quadro não pertencer ao protocolo ou não puder ser
+     * descrito
      */
     DeviceDescription describe(ProtocolFrame frame);
 

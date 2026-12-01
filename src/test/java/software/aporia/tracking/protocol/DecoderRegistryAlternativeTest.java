@@ -1,5 +1,7 @@
 package software.aporia.tracking.protocol;
 
+import org.jspecify.annotations.NonNull;
+
 import software.aporia.tracking.protocol.suntech.SuntechDecoder;
 
 import java.nio.charset.StandardCharsets;
@@ -11,11 +13,20 @@ import org.junit.jupiter.api.Test;
 
 import software.aporia.tracking.core.Telemetry;
 
-/** Demonstra o registro de um decodificador alternativo pela versão. */
+/**
+ * Demonstra que a versão persistida — e não o identificador do protocolo — seleciona o
+ * decodificador.
+ *
+ * <p>Isso permite registrar uma implementação alternativa sem alterar o protocolo do cadastro,
+ * desde que a versão gravada no pacote seja única.</p>
+ */
 class DecoderRegistryAlternativeTest {
 
     /**
      * Exercita a seleção de uma implementação alternativa pela versão registrada.
+     *
+     * <p>O quadro de exemplo não precisa ser Suntech: o teste verifica qual decodificador foi
+     * resolvido, não o formato do payload.</p>
      */
     @Test
     void shouldUseAlternativeDecoder() {
@@ -27,7 +38,7 @@ class DecoderRegistryAlternativeTest {
              *
              * @return identificador do protocolo desta implementação
              */
-            @Override public String protocolId() { return "example"; }
+            @Override public @NonNull String protocolId() { return "example"; }
 
             /**
              * Distingue a implementação alternativa no registro de versões.
@@ -48,6 +59,7 @@ class DecoderRegistryAlternativeTest {
              */
             @Override
             public DecodedPacket decodePacket(byte[] frame, String identity) {
+                // A leitura só carrega a identidade; os demais campos ficam nulos neste exemplo.
                 return new DecodedPacket(identity, List.of(new Telemetry(
                         "1234567890",
                         null,
@@ -62,6 +74,7 @@ class DecoderRegistryAlternativeTest {
             }
         };
 
+        // O registro contém o Suntech e a versão alternativa; a busca usa a versão persistida.
         DecoderRegistry registry = new DecoderRegistry(
                 List.of(
                         new SuntechDecoder(),
@@ -73,9 +86,11 @@ class DecoderRegistryAlternativeTest {
                 = registry.get("example-protocol-v1");
 
         Telemetry telemetry = selected.decodePacket(
+                // Os bytes não são interpretados de verdade pelo decodificador de exemplo.
                 "EXAMPLE".getBytes(StandardCharsets.US_ASCII), "1234567890"
         ).readings().getFirst();
 
+        // assertSame confirma a instância registrada, não apenas uma versão equivalente.
         assertSame(alternative, selected);
         assertEquals(
                 "1234567890",
