@@ -194,7 +194,7 @@ class CommandDispatcherIT {
                 commandMetrics,
                 new CommandValidatorRegistry(
                         List.of(new SuntechCommandValidator())),
-                new CommandExecutionPolicy(false));
+                new CommandExecutionPolicy());
     }
 
     /**
@@ -515,4 +515,199 @@ class CommandDispatcherIT {
             assertArrayEquals(FirmwareVersionRequest.encode(device.deviceIdentity()), output.toByteArray());
         }
     }
+
+    @Test
+    void shouldDispatchAuthorizedGenericCommand() throws Exception {
+
+        try (
+                var db = TestDatabase.createDataSource();
+                var fixture = new TestFixtures(db);
+                var owner = DispatchOwner.open(
+                        directory.resolve("gateway"))
+        ) {
+
+            var repository = new DeviceCommandRepository();
+
+            UUID principal = UUID.randomUUID();
+
+            byte[] payload = ("CMD;" + fixture.deviceIdentity() + ";03;04;2\r").getBytes(StandardCharsets.US_ASCII);
+
+            UUID commandId;
+
+            try (var connection = db.getConnection()) {
+
+                connection.setAutoCommit(false);
+
+                commandId = repository.enqueueCommand(
+                        connection,
+                        fixture.tenantId(),
+                        fixture.deviceId(),
+                        principal,
+                        UUID.randomUUID(),
+                        payload).orElseThrow();
+
+                assertTrue(
+                        repository.authorize(
+                                connection,
+                                fixture.tenantId(),
+                                fixture.deviceId(),
+                                commandId,
+                                principal));
+
+                connection.commit();
+            }
+
+            var output = new ByteArrayOutputStream();
+
+            var dispatcher = dispatcher(
+                    db,
+                    owner,
+                    fixture,
+                    output::writeBytes);
+
+            assertEquals(
+                    SENT,
+                    dispatcher.dispatchNext(
+                            fixture.tenantId(),
+                            fixture.deviceId()));
+
+            assertArrayEquals(
+                    payload,
+                    output.toByteArray());
+
+            assertEquals(
+                    "sent",
+                    status(db, fixture, commandId));
+        }
+    }
+
+    @Test
+    void shouldRejectUnauthorizedGenericCommand() throws Exception {
+
+        try (
+                var db = TestDatabase.createDataSource();
+                var fixture = new TestFixtures(db);
+                var owner = DispatchOwner.open(
+                        directory.resolve("gateway"))
+        ) {
+
+            var repository = new DeviceCommandRepository();
+
+            byte[] payload = ("CMD;" + fixture.deviceIdentity() + ";03;04;2\r").getBytes(StandardCharsets.US_ASCII);
+
+            UUID commandId;
+
+            try (var connection = db.getConnection()) {
+
+                connection.setAutoCommit(false);
+
+                commandId = repository.enqueueCommand(
+                        connection,
+                        fixture.tenantId(),
+                        fixture.deviceId(),
+                        UUID.randomUUID(),
+                        UUID.randomUUID(),
+                        payload).orElseThrow();
+
+                connection.commit();
+            }
+
+            var output = new ByteArrayOutputStream();
+
+            var dispatcher = dispatcher(
+                    db,
+                    owner,
+                    fixture,
+                    output::writeBytes);
+
+            assertEquals(
+                    DELIVERY_FAILED,
+                    dispatcher.dispatchNext(
+                            fixture.tenantId(),
+                            fixture.deviceId()));
+
+            assertEquals(0, output.size());
+
+            assertEquals(
+                    "delivery_failed",
+                    status(db, fixture, commandId));
+        }
+    }
+
+    @Test
+    void shouldCancelSentCommandAndReleaseNextCommand() throws Exception {
+
+        try (
+                var db = TestDatabase.createDataSource();
+                var fixture = new TestFixtures(db);
+                var owner = DispatchOwner.open(
+                        directory.resolve("gateway"))
+        ) {
+
+            var repository = new DeviceCommandRepository();
+            var output = new ByteArrayOutputStream();
+
+            UUID first = requestFirmware(db, fixture);
+
+            var dispatcher = dispatcher(
+                    db,
+                    owner,
+                    fixture,
+                    output::writeBytes);
+
+            assertEquals(
+                    SENT,
+                    dispatcher.dispatchNext(
+                            fixture.tenantId(),
+                            fixture.deviceId()));
+
+            assertEquals("sent", status(db, fixture, first));
+
+            UUID second = requestFirmware(db, fixture);
+
+            // Enquanto o primeiro aguarda resposta, o segundo não pode ser transmitido.
+            assertEquals(
+                    NO_COMMAND,
+                    dispatcher.dispatchNext(
+                            fixture.tenantId(),
+                            fixture.deviceId()));
+
+            assertEquals("queued", status(db, fixture, second));
+
+            try (var connection = db.getConnection()) {
+
+                connection.setAutoCommit(false);
+
+                assertTrue(
+                        repository.cancel(
+                                connection,
+                                fixture.tenantId(),
+                                fixture.deviceId(),
+                                first));
+
+                connection.commit();
+            }
+
+            assertEquals("cancelled", status(db, fixture, first));
+
+            output.reset();
+
+            // O cancelamento libera o próximo comando.
+            assertEquals(
+                    SENT,
+                    dispatcher.dispatchNext(
+                            fixture.tenantId(),
+                            fixture.deviceId()));
+
+            assertEquals("sent", status(db, fixture, second));
+
+            assertArrayEquals(
+                    FirmwareVersionRequest.encode(
+                            fixture.deviceIdentity()),
+                    output.toByteArray());
+
+            assertEquals("cancelled", status(db, fixture, first));
+        }
+    }
+
 }

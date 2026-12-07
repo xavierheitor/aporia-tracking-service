@@ -218,12 +218,16 @@ public final class CommandDispatcher {
                 || !executionPolicy.permits(
                         command.protocol(),
                         session.identity(),
-                        command.payload())) {
-            // A recusa é persistida na mesma transação da reserva.
+                        command.payload(),
+                        command.executionAuthorized())) {
+
             return Optional.of(
-                    repository.finishFailure(c, command, Failure.COMMAND_POLICY_DENIED)
-                            ? DispatchResult.DELIVERY_FAILED
-                            : DispatchResult.CLAIM_LOST);
+                    repository.finishFailure(
+                            c,
+                            command,
+                            Failure.COMMAND_POLICY_DENIED)
+                                    ? DispatchResult.DELIVERY_FAILED
+                                    : DispatchResult.CLAIM_LOST);
         }
         if (!repository.authorizeTransmission(
                 c,
@@ -296,12 +300,22 @@ public final class CommandDispatcher {
                 try {
                     // Só o dono do arquivo pode encerrar as transmissões que ele mesmo iniciou.
                     recovery.recoverOwner(c, owner);
-                    // O critério por idade não revoga tentativa com proprietário ativo; essa exige o bloqueio do
-                    // emissor.
-                    recovery.markStaleSendingAsUnknown(c, Duration.ofMinutes(1));
-                    recovery.markStaleTransmittingAsUnknown(c, Duration.ofMinutes(1));
+
+                    recovery.markStaleSendingAsUnknown(
+                            c,
+                            Duration.ofMinutes(1));
+
+                    recovery.markStaleTransmittingAsUnknown(
+                            c,
+                            Duration.ofMinutes(1));
+
                     recovery.expireQueued(c);
+
+                    // Encerra a espera quando existe uma resposta recebida dentro da janela de transmissão.
+                    recovery.completeResponseWait(c);
+
                     recovery.expireSent(c);
+
                     c.commit();
                 } catch (SQLException | RuntimeException error) {
                     c.rollback();

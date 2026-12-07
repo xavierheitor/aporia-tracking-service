@@ -72,9 +72,28 @@ public final class DeviceCommandRepository {
             try (var row = statement.executeQuery()) {
                 if (!row.next())
                     return Optional.empty();
+
+                String identity = row.getString("identity");
+
+                byte[] normalizedPayload = payload.clone();
+
+                var validator = new SuntechCommandValidator();
+
+                validator.validate(normalizedPayload, identity);
+
+                if (normalizedPayload[normalizedPayload.length - 1] != '\r') {
+
+                    normalizedPayload = Arrays.copyOf(
+                            normalizedPayload,
+                            normalizedPayload.length + 1);
+
+                    normalizedPayload[normalizedPayload.length - 1] = '\r';
+                }
+
+                validator.validate(normalizedPayload, identity);
                 // O bloqueio da linha serializa a verificação de idempotência e do limite da fila até o commit.
                 try (var previous = connection.prepareStatement("""
-                        SELECT id FROM device_commands WHERE tenant_id=? AND device_id=?
+                        SELECT id, payload FROM device_commands WHERE tenant_id=? AND device_id=?
                         AND requested_by=? AND request_key=?
                         """)) {
                     previous.setObject(1, tenantId);
@@ -82,8 +101,18 @@ public final class DeviceCommandRepository {
                     previous.setObject(3, principalId);
                     previous.setObject(4, requestKey);
                     try (var ids = previous.executeQuery()) {
-                        if (ids.next())
-                            return Optional.of(ids.getObject(1, UUID.class));
+                        if (ids.next()) {
+
+                            byte[] existingPayload = ids.getBytes("payload");
+
+                            if (!Arrays.equals(existingPayload, normalizedPayload)) {
+                                throw new IllegalArgumentException(
+                                        "IDEMPOTENCY_PAYLOAD_MISMATCH");
+                            }
+
+                            return Optional.of(
+                                    ids.getObject("id", UUID.class));
+                        }
                     }
                 }
                 // A capacidade considera apenas comandos ainda na fila; reservas e envios não ocupam vaga.
@@ -97,20 +126,6 @@ public final class DeviceCommandRepository {
                         if (count.getInt(1) >= 10)
                             throw new QueueFullException();
                     }
-                }
-
-                String identity = row.getString("identity");
-                var validator = new SuntechCommandValidator();
-                validator.validate(payload, identity);
-
-                byte[] normalizedPayload = payload;
-
-                if (payload[payload.length - 1] != '\r') {
-                    normalizedPayload = Arrays.copyOf(
-                            payload,
-                            payload.length + 1);
-
-                    normalizedPayload[normalizedPayload.length - 1] = '\r';
                 }
 
                 return Optional.of(
@@ -237,6 +252,91 @@ public final class DeviceCommandRepository {
         }
 
         return commandId;
+    }
+
+    /**
+     * Cancela um comando pendente ou encerra manualmente a espera por uma resposta.
+     *
+     * O cancelamento não desfaz operações já transmitidas ao equipamento.
+     *
+     * @param connection conexão JDBC do chamador
+     * @param tenantId   tenant proprietário do comando
+     * @param deviceId   equipamento destinatário
+     * @param commandId  identificador do comando
+     * @return verdadeiro quando o cancelamento foi realizado
+     * @throws SQLException se a operação JDBC falhar
+     */
+    public boolean cancel(
+            Connection connection,
+            UUID tenantId,
+            UUID deviceId,
+            UUID commandId) throws SQLException {
+
+        Objects.requireNonNull(connection);
+        Objects.requireNonNull(tenantId);
+        Objects.requireNonNull(deviceId);
+        Objects.requireNonNull(commandId);
+
+        String sql = """
+                UPDATE device_commands
+                SET status = 'cancelled',
+                    claim_token = NULL,
+                    error_code = 'CANCELLED_BY_OPERATOR'
+                WHERE tenant_id = ?
+                  AND device_id = ?
+                  AND id = ?
+                  AND status IN ('queued', 'sent')
+                """;
+
+        try (var statement = connection.prepareStatement(sql)) {
+
+            statement.setObject(1, tenantId);
+            statement.setObject(2, deviceId);
+            statement.setObject(3, commandId);
+
+            return statement.executeUpdate() == 1;
+        }
+    }
+
+    /**
+     * Registra a autorização de execução de um comando que ainda está aguardando envio.
+     *
+     * O chamador deve verificar previamente as permissões do operador responsável pela autorização.
+     */
+    public boolean authorize(
+            Connection connection,
+            UUID tenantId,
+            UUID deviceId,
+            UUID commandId,
+            UUID authorizedBy) throws SQLException {
+
+        Objects.requireNonNull(connection);
+        Objects.requireNonNull(tenantId);
+        Objects.requireNonNull(deviceId);
+        Objects.requireNonNull(commandId);
+        Objects.requireNonNull(authorizedBy);
+
+        String sql = """
+                UPDATE device_commands
+                SET authorized_by = ?,
+                    authorized_at = clock_timestamp()
+                WHERE tenant_id = ?
+                  AND device_id = ?
+                  AND id = ?
+                  AND status = 'queued'
+                  AND authorized_at IS NULL
+                  AND expires_at > clock_timestamp()
+                """;
+
+        try (var statement = connection.prepareStatement(sql)) {
+
+            statement.setObject(1, authorizedBy);
+            statement.setObject(2, tenantId);
+            statement.setObject(3, deviceId);
+            statement.setObject(4, commandId);
+
+            return statement.executeUpdate() == 1;
+        }
     }
 
 }

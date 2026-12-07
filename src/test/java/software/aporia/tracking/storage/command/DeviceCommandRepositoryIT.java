@@ -1,12 +1,17 @@
 package software.aporia.tracking.storage.command;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Arrays;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
@@ -289,4 +294,274 @@ class DeviceCommandRepositoryIT {
                         connection.rollback();
                 }
         }
+
+        @Test
+        void shouldRejectDifferentPayloadForSameRequestKey()
+                        throws Exception {
+
+                try (
+                                var db = TestDatabase.createDataSource();
+                                var fixture = new TestFixtures(db);
+                                var connection = db.getConnection()
+                ) {
+
+                        connection.setAutoCommit(false);
+
+                        UUID principal = UUID.randomUUID();
+                        UUID key = UUID.randomUUID();
+
+                        byte[] firstPayload = FirmwareVersionRequest.encode(
+                                        fixture.deviceIdentity());
+
+                        byte[] secondPayload = ("CMD;" + fixture.deviceIdentity() + ";03;04;2\r")
+                                        .getBytes(StandardCharsets.US_ASCII);
+
+                        repository.enqueueCommand(
+                                        connection,
+                                        fixture.tenantId(),
+                                        fixture.deviceId(),
+                                        principal,
+                                        key,
+                                        firstPayload).orElseThrow();
+
+                        connection.commit();
+
+                        var error = assertThrows(
+                                        IllegalArgumentException.class,
+                                        () -> repository.enqueueCommand(
+                                                        connection,
+                                                        fixture.tenantId(),
+                                                        fixture.deviceId(),
+                                                        principal,
+                                                        key,
+                                                        secondPayload));
+
+                        assertEquals(
+                                        "IDEMPOTENCY_PAYLOAD_MISMATCH",
+                                        error.getMessage());
+
+                        connection.rollback();
+                }
+        }
+
+        @Test
+        void shouldPreserveIdempotencyAfterPayloadNormalization()
+                        throws Exception {
+
+                try (
+                                var db = TestDatabase.createDataSource();
+                                var fixture = new TestFixtures(db);
+                                var connection = db.getConnection()
+                ) {
+
+                        connection.setAutoCommit(false);
+
+                        UUID principal = UUID.randomUUID();
+                        UUID key = UUID.randomUUID();
+
+                        byte[] payload = FirmwareVersionRequest.encode(
+                                        fixture.deviceIdentity());
+
+                        byte[] payloadWithoutTerminator = Arrays.copyOf(
+                                        payload,
+                                        payload.length - 1);
+
+                        UUID first = repository.enqueueCommand(
+                                        connection,
+                                        fixture.tenantId(),
+                                        fixture.deviceId(),
+                                        principal,
+                                        key,
+                                        payloadWithoutTerminator).orElseThrow();
+
+                        connection.commit();
+
+                        UUID second = repository.enqueueCommand(
+                                        connection,
+                                        fixture.tenantId(),
+                                        fixture.deviceId(),
+                                        principal,
+                                        key,
+                                        payload).orElseThrow();
+
+                        assertEquals(first, second);
+
+                        connection.rollback();
+                }
+        }
+
+        @Test
+        void shouldAuthorizeQueuedCommand() throws Exception {
+
+                try (
+                                var db = TestDatabase.createDataSource();
+                                var fixture = new TestFixtures(db);
+                                var connection = db.getConnection()
+                ) {
+
+                        connection.setAutoCommit(false);
+
+                        UUID principal = UUID.randomUUID();
+                        UUID authorizer = UUID.randomUUID();
+
+                        byte[] payload = ("CMD;" + fixture.deviceIdentity() + ";03;04;2\r")
+                                        .getBytes(StandardCharsets.US_ASCII);
+
+                        UUID commandId = repository.enqueueCommand(
+                                        connection,
+                                        fixture.tenantId(),
+                                        fixture.deviceId(),
+                                        principal,
+                                        UUID.randomUUID(),
+                                        payload).orElseThrow();
+
+                        assertTrue(
+                                        repository.authorize(
+                                                        connection,
+                                                        fixture.tenantId(),
+                                                        fixture.deviceId(),
+                                                        commandId,
+                                                        authorizer));
+
+                        connection.commit();
+
+                        try (var statement = connection.prepareStatement("""
+                                        SELECT authorized_by, authorized_at, status
+                                        FROM device_commands
+                                        WHERE tenant_id = ?
+                                          AND device_id = ?
+                                          AND id = ?
+                                        """)) {
+
+                                statement.setObject(1, fixture.tenantId());
+                                statement.setObject(2, fixture.deviceId());
+                                statement.setObject(3, commandId);
+
+                                try (var row = statement.executeQuery()) {
+                                        assertTrue(row.next());
+
+                                        assertEquals(
+                                                        authorizer,
+                                                        row.getObject("authorized_by", UUID.class));
+
+                                        assertNotNull(
+                                                        row.getObject("authorized_at"));
+
+                                        assertEquals("queued", row.getString("status"));
+                                }
+                        }
+
+                        connection.rollback();
+                }
+        }
+
+        @Test
+        void shouldRejectCrossTenantAuthorization() throws Exception {
+
+                try (
+                                var db = TestDatabase.createDataSource();
+                                var fixture = new TestFixtures(db);
+                                var connection = db.getConnection()
+                ) {
+
+                        connection.setAutoCommit(false);
+
+                        UUID principal = UUID.randomUUID();
+
+                        UUID commandId = repository.enqueueCommand(
+                                        connection,
+                                        fixture.tenantId(),
+                                        fixture.deviceId(),
+                                        principal,
+                                        UUID.randomUUID(),
+                                        FirmwareVersionRequest.encode(
+                                                        fixture.deviceIdentity()))
+                                        .orElseThrow();
+
+                        assertFalse(
+                                        repository.authorize(
+                                                        connection,
+                                                        UUID.randomUUID(),
+                                                        fixture.deviceId(),
+                                                        commandId,
+                                                        principal));
+
+                        try (var statement = connection.prepareStatement("""
+                                        SELECT authorized_by, authorized_at
+                                        FROM device_commands
+                                        WHERE tenant_id = ? AND id = ?
+                                        """)) {
+
+                                statement.setObject(1, fixture.tenantId());
+                                statement.setObject(2, commandId);
+
+                                try (var row = statement.executeQuery()) {
+                                        assertTrue(row.next());
+                                        assertNull(row.getObject("authorized_by"));
+                                        assertNull(row.getObject("authorized_at"));
+                                }
+                        }
+
+                        connection.rollback();
+                }
+        }
+
+        @Test
+        void shouldCancelQueuedCommandOnlyOnce() throws Exception {
+
+                try (
+                                var db = TestDatabase.createDataSource();
+                                var fixture = new TestFixtures(db);
+                                var connection = db.getConnection()
+                ) {
+
+                        connection.setAutoCommit(false);
+
+                        UUID commandId = repository.enqueueCommand(
+                                        connection,
+                                        fixture.tenantId(),
+                                        fixture.deviceId(),
+                                        UUID.randomUUID(),
+                                        UUID.randomUUID(),
+                                        FirmwareVersionRequest.encode(
+                                                        fixture.deviceIdentity()))
+                                        .orElseThrow();
+
+                        // Outro tenant não pode cancelar o comando.
+                        assertFalse(
+                                        repository.cancel(
+                                                        connection,
+                                                        UUID.randomUUID(),
+                                                        fixture.deviceId(),
+                                                        commandId));
+
+                        // O tenant proprietário pode cancelar.
+                        assertTrue(
+                                        repository.cancel(
+                                                        connection,
+                                                        fixture.tenantId(),
+                                                        fixture.deviceId(),
+                                                        commandId));
+
+                        // Um segundo cancelamento não altera o estado.
+                        assertFalse(
+                                        repository.cancel(
+                                                        connection,
+                                                        fixture.tenantId(),
+                                                        fixture.deviceId(),
+                                                        commandId));
+
+                        connection.commit();
+
+                        assertEquals(
+                                        "cancelled",
+                                        CommandTestFixtures.findStatus(
+                                                        connection,
+                                                        fixture.tenantId(),
+                                                        commandId).orElseThrow());
+
+                        connection.rollback();
+                }
+        }
+
 }

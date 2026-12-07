@@ -15,11 +15,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Verifica o contrato dos medidores expostos: nomes, tags e o significado de valores ausentes
- * antes da primeira coleta.
+ * Verifica o contrato dos medidores expostos: nomes, tags e o significado de valores ausentes antes da primeira coleta.
  *
- * <p>Esses medidores alimentam painéis e alertas; trocar um nome ou uma tag quebra a observação
- * sem quebrar a compilação, por isso o teste fixa o contrato visível.</p>
+ * <p>
+ * Esses medidores alimentam painéis e alertas; trocar um nome ou uma tag quebra a observação sem quebrar a compilação,
+ * por isso o teste fixa o contrato visível.
+ * </p>
  */
 @NullMarked
 class MetricsContractTest {
@@ -36,10 +37,12 @@ class MetricsContractTest {
     }
 
     /**
-     * Mantém as métricas de fila sem valor até a primeira fotografia e preserva a última
-     * fotografia quando uma coleta falha.
+     * Mantém as métricas de fila sem valor até a primeira fotografia e preserva a última fotografia quando uma coleta
+     * falha.
      *
-     * <p>Falha de coleta não pode zerar a fila nem apagar o último retrato conhecido.</p>
+     * <p>
+     * Falha de coleta não pode zerar a fila nem apagar o último retrato conhecido.
+     * </p>
      */
     @Test
     void keepsQueueUnavailableUntilFirstSnapshotAndPreservesItOnCollectionFailure() {
@@ -64,8 +67,9 @@ class MetricsContractTest {
     /**
      * Cada desfecho de dispatch tem contador e timer próprios.
      *
-     * <p>Agregar desfechos diferentes esconderia falhas de entrega atrás de envios
-     * bem-sucedidos.</p>
+     * <p>
+     * Agregar desfechos diferentes esconderia falhas de entrega atrás de envios bem-sucedidos.
+     * </p>
      */
     @Test
     void recordsEveryDispatchResultWithItsOwnCounterAndTimer() {
@@ -85,8 +89,10 @@ class MetricsContractTest {
     /**
      * Protocolo não previsto é agrupado na tag other.
      *
-     * <p>A tag fixa limita a cardinalidade dos medidores; criar uma tag por protocolo
-     * desconhecido permitiria crescimento sem limite.</p>
+     * <p>
+     * A tag fixa limita a cardinalidade dos medidores; criar uma tag por protocolo desconhecido permitiria crescimento
+     * sem limite.
+     * </p>
      */
     @Test
     void groupsUnknownProtocolsInOther() {

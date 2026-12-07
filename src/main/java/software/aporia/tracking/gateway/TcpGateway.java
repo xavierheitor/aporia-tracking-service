@@ -363,7 +363,7 @@ public class TcpGateway {
                 owner,
                 commandMetrics,
                 commandValidators,
-                new CommandExecutionPolicy(false));
+                new CommandExecutionPolicy());
         // O intervalo começa após o fim da rodada: rodadas lentas não acumulam novas execuções.
         polling.scheduleWithFixedDelay(() -> poll(dispatcher, sessions, running), 0, 1, TimeUnit.SECONDS);
     }

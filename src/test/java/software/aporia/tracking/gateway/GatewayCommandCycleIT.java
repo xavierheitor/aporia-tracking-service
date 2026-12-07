@@ -543,7 +543,13 @@ class GatewayCommandCycleIT {
                 return count(c, "device_command_responses", tenant) == 4;
             });
             assertEquals(1, count(c, "positions", tenant));
-            assertEquals("sent", CommandTestFixtures.findStatus(c, tenant, second).orElseThrow());
+
+            await(
+                    "Second command did not complete response wait",
+                    () -> CommandTestFixtures.findStatus(
+                            c,
+                            tenant,
+                            second).orElseThrow().equals("response_received"));
             assertEquals("timeout", CommandTestFixtures.findStatus(c, tenant, first).orElseThrow());
             try (var s = c.prepareStatement("""
                     SELECT count(*) FROM device_command_responses

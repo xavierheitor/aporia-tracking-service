@@ -4,18 +4,23 @@ package software.aporia.tracking.command;
 /**
  * Define os estados persistidos do comando e as transições aceitas pelo domínio.
  *
- * <p> O ciclo parte de {@link #QUEUED}. Uma tentativa passa por {@link #SENDING} (reserva), {@link
- * #TRANSMITTING} (autorização confirmada, escrita possível) e {@link #SENT} (escrita local concluída). A
- * resposta correlacionada leva a {@link #RESPONDED}; falhas anteriores ao envio levam a {@link
- * #DELIVERY_FAILED}; resultado incerto leva a {@link #DELIVERY_UNKNOWN}; prazos vencidos levam a {@link
- * #TIMEOUT}. {@link #CANCELLED} encerra uma solicitação ainda na fila. </p>
+ * <p>
+ * O ciclo parte de {@link #QUEUED}. Uma tentativa passa por {@link #SENDING} (reserva), {@link #TRANSMITTING}
+ * (autorização confirmada, escrita possível) e {@link #SENT} (escrita local concluída). A resposta correlacionada leva
+ * a {@link #RESPONDED}; falhas anteriores ao envio levam a {@link #DELIVERY_FAILED}; resultado incerto leva a
+ * {@link #DELIVERY_UNKNOWN}; prazos vencidos levam a {@link #TIMEOUT}. {@link #CANCELLED} encerra uma solicitação ainda
+ * na fila.
+ * </p>
  *
- * <p> Limite semântico: {@link #SENT} não significa entrega nem execução pelo rastreador; confirma apenas a
- * escrita local. A confirmação de aplicação exige resposta de protocolo correlacionada, representada por
- * {@link #RESPONDED}. </p>
+ * <p>
+ * Limite semântico: {@link #SENT} não significa entrega nem execução pelo rastreador; confirma apenas a escrita local.
+ * A confirmação de aplicação exige resposta de protocolo correlacionada, representada por {@link #RESPONDED}.
+ * </p>
  *
- * <p> {@link #canTransitionTo} é uma validação do domínio e não persiste nada. Os repositórios JDBC repetem
- * as condições na cláusula {@code WHERE} para que a transição seja atômica sob concorrência. </p>
+ * <p>
+ * {@link #canTransitionTo} é uma validação do domínio e não persiste nada. Os repositórios JDBC repetem as condições na
+ * cláusula {@code WHERE} para que a transição seja atômica sob concorrência.
+ * </p>
  */
 public enum DeviceCommandStatus {
 
@@ -26,12 +31,16 @@ public enum DeviceCommandStatus {
     /** O início da tentativa foi autorizado e a escrita pode estar em andamento. */
     TRANSMITTING("transmitting"),
     /**
-     * A escrita local terminou e seu resultado foi registrado. Não confirma entrega nem execução pelo
-     * rastreador.
+     * A escrita local terminou e seu resultado foi registrado. Não confirma entrega nem execução pelo rastreador.
      */
     SENT("sent"),
     /** Uma resposta foi vinculada ao comando. */
     RESPONDED("responded"),
+
+    /**
+     * Uma resposta foi recebida durante a janela de espera, sem comprovação de correlação com o comando.
+     */
+    RESPONSE_RECEIVED("response_received"),
     /**
      * O prazo venceu na fila ou durante a espera pela resposta esperada, conforme o estado de origem.
      */
@@ -68,12 +77,12 @@ public enum DeviceCommandStatus {
     }
 
     /**
-     * Verifica se o estado atual admite a transição solicitada. É uma consulta pura: não altera o estado nem
-     * consulta o banco.
+     * Verifica se o estado atual admite a transição solicitada. É uma consulta pura: não altera o estado nem consulta o
+     * banco.
      *
      * @param next estado de destino proposto
-     * @return verdadeiro quando a transição solicitada é permitida; falso para
-     *         {@code null} e para transições a partir de estados terminais
+     * @return verdadeiro quando a transição solicitada é permitida; falso para {@code null} e para transições a partir
+     *         de estados terminais
      */
     public boolean canTransitionTo(DeviceCommandStatus next) {
 
@@ -100,24 +109,28 @@ public enum DeviceCommandStatus {
 
             case SENT ->
                 next == RESPONDED
-                        || next == TIMEOUT;
+                        || next == RESPONSE_RECEIVED
+                        || next == TIMEOUT
+                        || next == CANCELLED;
 
             case TIMEOUT, DELIVERY_UNKNOWN ->
                 next == RESPONDED;
 
-            case RESPONDED, DELIVERY_FAILED, CANCELLED ->
+            case RESPONDED,
+                    RESPONSE_RECEIVED,
+                    DELIVERY_FAILED,
+                    CANCELLED ->
                 false;
         };
     }
 
     /**
-     * Converte o valor persistido no estado correspondente do domínio. A comparação é exata e diferencia
-     * maiúsculas de minúsculas.
+     * Converte o valor persistido no estado correspondente do domínio. A comparação é exata e diferencia maiúsculas de
+     * minúsculas.
      *
      * @param value valor a interpretar
      * @return estado correspondente ao valor persistido
-     * @throws IllegalArgumentException se o valor não corresponder a nenhum
-     *                                  estado, inclusive quando for nulo
+     * @throws IllegalArgumentException se o valor não corresponder a nenhum estado, inclusive quando for nulo
      */
     public static DeviceCommandStatus fromDatabase(
             String value) {

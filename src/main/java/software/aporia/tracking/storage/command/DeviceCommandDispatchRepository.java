@@ -46,7 +46,8 @@ public final class DeviceCommandDispatchRepository {
             String protocol,
             byte[] payload,
             int attempts,
-            UUID claimToken) {
+            UUID claimToken,
+            boolean executionAuthorized) {
 
         /**
          * Protege os bytes reservados contra alterações entre a reserva e a autorização.
@@ -308,13 +309,30 @@ public final class DeviceCommandDispatchRepository {
         // Após obter o bloqueio, a próxima consulta em READ COMMITTED enxerga reservas recém-confirmadas. As condições
         // são repetidas para que a reserva só ocorra se o comando ainda for elegível no instante da escrita.
         String update = """
-                UPDATE device_commands c SET status='sending', attempts=c.attempts+1,
-                    claimed_at=now(), claim_token=?
-                WHERE c.id=? AND c.tenant_id=? AND c.device_id=? AND c.status='queued' AND c.expires_at > clock_timestamp()
-                AND NOT EXISTS (SELECT 1 FROM device_commands active
-                                WHERE active.tenant_id=c.tenant_id AND active.device_id=c.device_id
-                                AND active.status IN ('sending','transmitting','sent'))
-                RETURNING id,tenant_id,device_id,protocol,payload,attempts,claim_token
+                UPDATE device_commands c
+                SET status = 'sending',
+                    attempts = c.attempts + 1,
+                    claimed_at = now(),
+                    claim_token = ?
+                WHERE c.id = ?
+                  AND c.tenant_id = ?
+                  AND c.device_id = ?
+                  AND c.status = 'queued'
+                  AND c.expires_at > clock_timestamp()
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM device_commands active
+                      WHERE active.tenant_id = c.tenant_id
+                        AND active.device_id = c.device_id
+                        AND active.status IN (
+                            'sending', 'transmitting', 'sent'
+                        )
+                  )
+                RETURNING id, tenant_id, device_id, protocol,
+                          payload, attempts, claim_token,
+                          (authorized_at IS NOT NULL
+                           AND authorized_by IS NOT NULL)
+                              AS execution_authorized
                 """;
         try (var statement = connection.prepareStatement(update)) {
             statement.setObject(1, UUID.randomUUID());
@@ -334,7 +352,8 @@ public final class DeviceCommandDispatchRepository {
                         result.getString("protocol"),
                         result.getBytes("payload"),
                         result.getInt("attempts"),
-                        result.getObject("claim_token", UUID.class));
+                        result.getObject("claim_token", UUID.class),
+                        result.getBoolean("execution_authorized"));
 
                 // O UPDATE deve devolver no máximo uma linha; duas violariam o contrato de um único comando reservado.
                 if (result.next()) {

@@ -18,5 +18,13 @@
     "java.compile.nullAnalysis.nonnull": ["org.jspecify.annotations.NonNull"],
     "java.compile.nullAnalysis.nullable": ["org.jspecify.annotations.Nullable"],
     "java.compile.nullAnalysis.nonnullbydefault": ["org.jspecify.annotations.NullMarked"],
-    "spring-boot.ls.problem.version-validation.UPDATE_LATEST_MINOR_VERSION": "IGNORE"
+    "spring-boot.ls.problem.version-validation.UPDATE_LATEST_MINOR_VERSION": "IGNORE",
+    "java.jdt.ls.java.home": "/Users/xavier/development/java/jdk-25/Contents/Home",
+"java.configuration.runtimes": [
+    {
+        "name": "JavaSE-25",
+        "path": "/Users/xavier/development/java/jdk-25/Contents/Home",
+        "default": true
+    }
+],
 }

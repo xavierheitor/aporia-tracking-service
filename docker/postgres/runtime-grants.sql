@@ -33,6 +33,15 @@ GRANT SELECT, INSERT (protocol, identity, manufacturer, device_type, wire_format
 -- Gateway/dispatcher: altera apenas as colunas do ciclo de envio do comando.
 GRANT SELECT, UPDATE (status, attempts, claimed_at, claim_token, error_code, dispatch_owner,
     transmission_started_at, delivery_unknown_at, sent_at) ON device_commands TO tracking_gateway;
+    -- Dispatcher: verifica a existência de respostas
+-- durante a janela de espera do comando.
+GRANT SELECT (
+    tenant_id,
+    device_id,
+    protocol,
+    response_type,
+    received_at
+) ON device_command_responses TO tracking_gateway;
 
 -- Worker: consome a fila, consulta associações e grava o resultado.
 GRANT SELECT, UPDATE (status, attempts, available_at, processed_at, error_code)
