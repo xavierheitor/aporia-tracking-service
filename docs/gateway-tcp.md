@@ -6,7 +6,7 @@ O modo padrão `TRACKING_PROTOCOL=auto` atende os dois fabricantes na mesma port
 
 | Protocolo | Recepção pelo gateway | Comandos enviados pelo dispatcher |
 | --- | --- | --- |
-| Suntech ASCII (linha ST8310) | Posições, presença e respostas `RES`/`RPR`, inclusive posição embutida | Consulta de versão de firmware |
+| Suntech ASCII (linha ST8310) | Posições, presença e respostas `RES`/`RPR`, inclusive posição embutida | Comandos genéricos CMD/PRG autorizados, sem catálogo por tipo |
 | Teltonika AVL Codec 8 e 8E | Login, ping e lotes de telemetria com confirmação após a persistência | Nenhum comando implementado. Os ACKs fazem parte da recepção AVL. |
 
 ## Descoberta e autorização de equipamentos
@@ -39,6 +39,14 @@ O worker extrai coordenadas, horário UTC, velocidade, rumo, satélites e igniç
 O adaptador mantém os frames ASCII terminados por CR, a identidade de dez dígitos e os formatos STT, ASTT, ALV, RES e RPR. O decoder aceita o mapa estendido presente na resposta StatusReq da revisão 4 e preserva os campos adicionais no pacote bruto. A resposta da consulta de firmware nessa revisão ecoa a operação e o valor, sem identificar unicamente a tentativa. O histórico conserva a resposta sem associação automática ao comando. O worker conserva o horário de recepção e o conteúdo em `device_command_responses`, com `command_id` nulo e resultado `unknown`. [Fluxo do dispatcher](arquitetura.md#do-comando-ao-rastreador).
 
 Na homologação física do ST8310R, confira a versão conhecida do equipamento, solicite a consulta com uma chave inédita e compare a captura do socket com o estado persistido e a resposta recebida. Repita com desconexão e resposta tardia. Faça o ensaio em rede de acesso controlado: a identidade declarada no protocolo não autentica criptograficamente o aparelho.
+
+## Terminal de comandos e privilégios
+
+A entrada genérica valida sintaxe e identidade, normaliza CR e persiste solicitante e chave idempotente. Enfileiramento e autorização individual podem compartilhar a mesma transação com `enqueueAuthorizedCommand`. A API futura será responsável por autenticar o solicitante e verificar suas permissões. O gateway não concede autorização.
+
+O serviço retransmite qualquer comando CMD/PRG válido e autorizado, sem interpretar sua finalidade nem bloquear tipos de operação. A consulta de firmware mantém sua dispensa de autorização individual. O cliente da futura API prepara o texto e assume a validação de seus efeitos operacionais. Não é necessário criar uma classe Java por comando. Sintaxe, protocolo, destinatário, tenant e sessão continuam sendo validados; o conteúdo original, após normalização do CR final, é transmitido sem alteração dos parâmetros.
+
+O histórico reúne entradas e saídas sem correlação presumida e distingue criação de transmissão. Uma `RES` elegível encerra a espera em `response_received`, sem provar execução. Cancelamento após envio encerra somente a espera e registra o operador; não desfaz o comando. Veja o [contrato completo](arquitetura.md#respostas-timeout-cancelamento-e-histórico).
 
 ## Validação
 

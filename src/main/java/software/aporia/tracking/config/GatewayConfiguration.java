@@ -20,9 +20,11 @@ import software.aporia.tracking.observability.metrics.GatewayMetrics;
  * Monta os componentes TCP quando o perfil {@code gateway} está ativo. O Spring fornece o pool, as métricas e resolve
  * as propriedades antes de criar o gateway.
  *
- * <p>A criação dos beans não abre o listener: {@link GatewayLifecycle} conecta a partida e a parada ao
- * contexto, e somente o {@code start()} do ciclo de vida abre o socket. O {@link MeterBinder} registra dois
- * gauges sem tags, cuja cardinalidade não cresce com conexões nem com dispositivos.</p>
+ * <p>
+ * A criação dos beans não abre o listener: {@link GatewayLifecycle} conecta a partida e a parada ao contexto, e somente
+ * o {@code start()} do ciclo de vida abre o socket. O {@link MeterBinder} registra dois gauges sem tags, cuja
+ * cardinalidade não cresce com conexões nem com dispositivos.
+ * </p>
  */
 @Configuration(proxyBeanMethods = false)
 @Profile("gateway")
@@ -37,7 +39,7 @@ public class GatewayConfiguration {
      * @param bindAddress       endereço local do listener
      * @param port              porta TCP de escuta
      * @param protocolId        protocolo fixo ou {@code auto}
-     * @param dispatchOwnerFile arquivo persistente do emissor; vazio desabilita o polling
+     * @param dispatchOwnerFile arquivo persistente obrigatório do emissor
      * @return gateway controlado pelo ciclo de vida do Spring
      */
     @Bean
@@ -77,9 +79,11 @@ public class GatewayConfiguration {
     /**
      * Registra os indicadores de estado atual do gateway no contexto.
      *
-     * <p>O binder é aplicado na inicialização do registro e mantém dois gauges: conexões TCP ativas e
-     * dispositivos com sessão local. Cada coleta consulta o gateway; não há tags variáveis, então a
-     * cardinalidade é fixa. Os gauges refletem o estado no instante da coleta e não acumulam histórico.</p>
+     * <p>
+     * O binder é aplicado na inicialização do registro e mantém dois gauges: conexões TCP ativas e dispositivos com
+     * sessão local. Cada coleta consulta o gateway; não há tags variáveis, então a cardinalidade é fixa. Os gauges
+     * refletem o estado no instante da coleta e não acumulam histórico.
+     * </p>
      *
      * @param gateway instância monitorada
      * @return componente de registro das métricas

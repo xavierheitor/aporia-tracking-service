@@ -41,10 +41,9 @@ import software.aporia.tracking.TrackingApplication;
  * Protege o ciclo de comando entre componentes reais: gateway TCP, worker e PostgreSQL.
  *
  * <p>
- * Cada cenário inicia JVMs separadas com os perfis {@code gateway} e {@code worker}, usando
- * logins efêmeros e os grants de {@code docker/postgres/runtime-grants.sql}. Sockets de
- * loopback representam rastreadores e a porta TCP efêmera é lida do log do gateway. A fila,
- * a aprovação de descobertas e a correlação de respostas são observadas pelas tabelas e
+ * Cada cenário inicia JVMs separadas com os perfis {@code gateway} e {@code worker}, usando logins efêmeros e os grants
+ * de {@code docker/postgres/runtime-grants.sql}. Sockets de loopback representam rastreadores e a porta TCP efêmera é
+ * lida do log do gateway. A fila, a aprovação de descobertas e a correlação de respostas são observadas pelas tabelas e
  * funções reais, sem atalhos de produção.
  * </p>
  */
@@ -96,9 +95,9 @@ class GatewayCommandCycleIT {
     }
 
     /**
-     * Cenário: banco de teste isolado sem os logins de runtime. Ação: criar dois roles efêmeros
-     * e aplicar o script de grants do deploy no schema da suíte. Resultado: as permissões de
-     * gateway e worker ficam disponíveis apenas para processos deste ensaio.
+     * Cenário: banco de teste isolado sem os logins de runtime. Ação: criar dois roles efêmeros e aplicar o script de
+     * grants do deploy no schema da suíte. Resultado: as permissões de gateway e worker ficam disponíveis apenas para
+     * processos deste ensaio.
      *
      * @throws Exception se a preparação do banco falhar
      */
@@ -124,9 +123,8 @@ class GatewayCommandCycleIT {
     }
 
     /**
-     * Cenário: roles efêmeros criados por {@link #provisionRuntimeRoles()}. Ação: remover os
-     * privilégios e os logins criados para a suíte. Resultado: o banco de teste volta a ficar sem
-     * roles desta execução.
+     * Cenário: roles efêmeros criados por {@link #provisionRuntimeRoles()}. Ação: remover os privilégios e os logins
+     * criados para a suíte. Resultado: o banco de teste volta a ficar sem roles desta execução.
      *
      * @throws Exception se a limpeza do banco falhar
      */
@@ -148,9 +146,9 @@ class GatewayCommandCycleIT {
     }
 
     /**
-     * Cenário: logins de gateway e worker provisionados com os grants de runtime. Ação: tentar
-     * aprovar descoberta, alterar tabela e criar tabela. Resultado: as três operações falham com
-     * SQLState {@code 42501} (privilégio insuficiente) em cada login.
+     * Cenário: logins de gateway e worker provisionados com os grants de runtime. Ação: tentar aprovar descoberta,
+     * alterar tabela e criar tabela. Resultado: as três operações falham com SQLState {@code 42501} (privilégio
+     * insuficiente) em cada login.
      *
      * @throws Exception se a preparação ou a conexão JDBC falhar
      */
@@ -176,6 +174,53 @@ class GatewayCommandCycleIT {
         }
     }
 
+    /** Valida permissões efetivas de coluna e operações negadas com o login real do gateway. */
+    @Test
+    void gatewayCannotAuthorizeOrReadResponsePayload() throws Exception {
+        try (var db = TestDatabase.createDataSource();
+                var c = java.sql.DriverManager.getConnection(db.getJdbcUrl(), gatewayLogin, gatewayPassword);
+                var sql = c.createStatement()) {
+            for (String forbidden : List.of(
+                    "UPDATE device_commands SET authorized_by=gen_random_uuid()",
+                    "UPDATE device_commands SET authorized_at=now()",
+                    "UPDATE device_commands SET payload=decode('00','hex')",
+                    "UPDATE device_commands SET requested_by=gen_random_uuid()",
+                    "UPDATE devices SET enabled=true",
+                    "SELECT payload FROM device_command_responses")) {
+                assertEquals("42501", assertThrows(java.sql.SQLException.class,
+                        () -> sql.execute(forbidden)).getSQLState());
+            }
+            try (var row = sql.executeQuery("SELECT tenant_id,device_id,response_type,received_at FROM device_command_responses")) {
+                assertFalse(row.next());
+            }
+        }
+    }
+
+    /** Grants antigos de tabela ou herdados não podem passar pela verificação de deploy. */
+    @Test
+    void rejectsUnsafeEffectivePrivileges() throws Exception {
+        String grants = Files.readString(Path.of("docker/postgres/runtime-grants.sql"))
+                .replace("tracking_gateway", gatewayLogin).replace("tracking_worker", workerLogin);
+        try (var db = TestDatabase.createDataSource(); var c = db.getConnection(); var sql = c.createStatement()) {
+            c.setAutoCommit(false);
+            for (String unsafeGrant : List.of(
+                    "GRANT UPDATE ON device_commands TO " + gatewayLogin,
+                    "GRANT UPDATE (expires_at) ON device_commands TO " + gatewayLogin,
+                    "GRANT UPDATE (identity) ON devices TO " + gatewayLogin,
+                    "GRANT SELECT ON device_commands TO " + gatewayLogin + " WITH GRANT OPTION",
+                    "GRANT UPDATE (authorized_by) ON device_commands TO " + workerLogin
+                            + "; GRANT " + workerLogin + " TO " + gatewayLogin)) {
+                try {
+                    sql.execute(unsafeGrant);
+                    assertEquals("P0001", assertThrows(java.sql.SQLException.class,
+                            () -> sql.execute(grants)).getSQLState());
+                } finally {
+                    c.rollback();
+                }
+            }
+        }
+    }
+
     /**
      * Controla o ciclo de vida de uma JVM iniciada pelo teste.
      *
@@ -183,8 +228,8 @@ class GatewayCommandCycleIT {
      */
     private record Service(Process process) implements AutoCloseable {
         /**
-         * Cenário: JVM filha ainda em execução. Ação: solicitar o encerramento e aguardar até
-         * 45 segundos. Resultado: desligamento gracioso ou falha explícita do ensaio.
+         * Cenário: JVM filha ainda em execução. Ação: solicitar o encerramento e aguardar até 45 segundos. Resultado:
+         * desligamento gracioso ou falha explícita do ensaio.
          */
         @Override
         public void close() {
@@ -204,9 +249,9 @@ class GatewayCommandCycleIT {
     }
 
     /**
-     * Cenário: schema isolado e perfil de serviço escolhido. Ação: montar a linha de comando e o
-     * ambiente da JVM filha e iniciá-la, redirecionando a saída para um arquivo. Resultado:
-     * processo em execução com porta TCP efêmera, banco e credenciais do perfil.
+     * Cenário: schema isolado e perfil de serviço escolhido. Ação: montar a linha de comando e o ambiente da JVM filha
+     * e iniciá-la, redirecionando a saída para um arquivo. Resultado: processo em execução com porta TCP efêmera, banco
+     * e credenciais do perfil.
      *
      * @param profile perfil de serviço do processo filho
      * @param db      fonte de conexões JDBC para a operação
@@ -281,9 +326,8 @@ class GatewayCommandCycleIT {
 
     // Os processos são externos à JVM de teste. A espera intercala consultas até o prazo de dez segundos.
     /**
-     * Cenário: processo externo ou estado de banco que muda de forma assíncrona. Ação: repetir a
-     * condição a cada 25 ms. Resultado: retorno quando ela ocorrer ou falha com a descrição
-     * após dez segundos.
+     * Cenário: processo externo ou estado de banco que muda de forma assíncrona. Ação: repetir a condição a cada 25 ms.
+     * Resultado: retorno quando ela ocorrer ou falha com a descrição após dez segundos.
      *
      * @param description descrição da observação
      * @param predicate   condição observada até o prazo do cenário
@@ -300,8 +344,8 @@ class GatewayCommandCycleIT {
     }
 
     /**
-     * Cenário: conexão JDBC do cenário e tabela conhecida. Ação: contar os registros filtrados
-     * pelo tenant. Resultado: quantidade restrita ao escopo do tenant consultado.
+     * Cenário: conexão JDBC do cenário e tabela conhecida. Ação: contar os registros filtrados pelo tenant. Resultado:
+     * quantidade restrita ao escopo do tenant consultado.
      *
      * @param c      conexão JDBC usada pelo chamador
      * @param table  tabela consultada pelo cenário
@@ -321,9 +365,9 @@ class GatewayCommandCycleIT {
     }
 
     /**
-     * Cenário: dispositivo cadastrado e com protocolo Suntech. Ação: enfileirar a consulta de
-     * firmware em transação com a chave idempotente. Resultado: UUID do comando, o mesmo UUID em
-     * repetição da chave, ou nulo para tenant/dispositivo inelegível.
+     * Cenário: dispositivo cadastrado e com protocolo Suntech. Ação: enfileirar a consulta de firmware em transação com
+     * a chave idempotente. Resultado: UUID do comando, o mesmo UUID em repetição da chave, ou nulo para
+     * tenant/dispositivo inelegível.
      *
      * @param db        fonte de conexões JDBC para a operação
      * @param fixture   cadastro de teste utilizado no cenário
@@ -333,26 +377,36 @@ class GatewayCommandCycleIT {
      * @return UUID da consulta, ou nulo se o dispositivo não for elegível
      * @throws Exception se a preparação, execução ou verificação do cenário falhar
      */
-    private UUID enqueue(HikariDataSource db, TestFixtures fixture, UUID tenant, UUID principal, UUID key)
-            throws Exception {
+    private UUID enqueue(
+            HikariDataSource db,
+            TestFixtures fixture,
+            UUID tenant,
+            UUID principal,
+            UUID key) throws Exception {
+
         try (var c = db.getConnection()) {
-            // A repository exige transação explícita para serializar idempotência e limite da fila.
             c.setAutoCommit(false);
-            var id = new DeviceCommandRepository().enqueueFirmwareVersion(
+
+            byte[] payload = FirmwareVersionRequest.encode(
+                    fixture.deviceIdentity());
+
+            var id = new DeviceCommandRepository().enqueueCommand(
                     c,
                     tenant,
                     fixture.deviceId(),
                     principal,
-                    key);
+                    key,
+                    payload);
+
             c.commit();
-            // A ausência de id indica que o tenant não alcança o dispositivo habilitado.
+
             return id.orElse(null);
         }
     }
 
     /**
-     * Cenário: gateway iniciado com porta TCP efêmera. Ação: aguardar a linha de escuta no log e
-     * extrair a porta. Resultado: porta atribuída pelo sistema operacional.
+     * Cenário: gateway iniciado com porta TCP efêmera. Ação: aguardar a linha de escuta no log e extrair a porta.
+     * Resultado: porta atribuída pelo sistema operacional.
      *
      * @param gateway processo do gateway iniciado pelo cenário
      * @param log     arquivo com a saída do processo
@@ -372,9 +426,9 @@ class GatewayCommandCycleIT {
     }
 
     /**
-     * Cenário: o mesmo dispositivo abre sessão em dois gateways que compartilham o banco. Ação:
-     * enfileirar uma consulta de firmware e observar os dois sockets. Resultado: o comando chega
-     * apenas ao socket da sessão mais recente; o antigo não recebe bytes.
+     * Cenário: o mesmo dispositivo abre sessão em dois gateways que compartilham o banco. Ação: enfileirar uma consulta
+     * de firmware e observar os dois sockets. Resultado: o comando chega apenas ao socket da sessão mais recente; o
+     * antigo não recebe bytes.
      *
      * @throws Exception se a preparação, execução ou verificação do cenário falhar
      */
@@ -410,9 +464,9 @@ class GatewayCommandCycleIT {
     }
 
     /**
-     * Cenário: comando deixado em "transmitting" por um emissor que não está mais ativo e outro
-     * comando na fila. Ação: conectar o dispositivo e enviar uma posição. Resultado: a posição é
-     * ingerida, o comando incerto não é reenviado e o segundo permanece "queued".
+     * Cenário: comando deixado em "transmitting" por um emissor que não está mais ativo e outro comando na fila. Ação:
+     * conectar o dispositivo e enviar uma posição. Resultado: a posição é ingerida, o comando incerto não é reenviado e
+     * o segundo permanece "queued".
      *
      * @throws Exception se a preparação, execução ou verificação do cenário falhar
      */
@@ -463,10 +517,10 @@ class GatewayCommandCycleIT {
     }
 
     /**
-     * Cenário: dispositivo Suntech com fila offline e respostas sem correlação; a mesma porta
-     * também recebe a descoberta AVL Teltonika. Ação: enfileirar com idempotência, reconectar,
-     * vencer o primeiro comando e enviar respostas. Resultado: isolamento de tenant, primeiro
-     * comando "timeout", segundo "sent", posição ingerida e quatro respostas sem command_id.
+     * Cenário: dispositivo Suntech com fila offline e respostas sem correlação; a mesma porta também recebe a
+     * descoberta AVL Teltonika. Ação: enfileirar com idempotência, reconectar, vencer o primeiro comando e enviar
+     * respostas. Resultado: isolamento de tenant, primeiro comando "timeout", segundo "sent", posição ingerida e quatro
+     * respostas sem command_id.
      *
      * @throws Exception se a preparação, execução ou verificação do cenário falhar
      */
@@ -536,7 +590,13 @@ class GatewayCommandCycleIT {
                 return count(c, "device_command_responses", tenant) == 4;
             });
             assertEquals(1, count(c, "positions", tenant));
-            assertEquals("sent", CommandTestFixtures.findStatus(c, tenant, second).orElseThrow());
+
+            await(
+                    "Second command did not complete response wait",
+                    () -> CommandTestFixtures.findStatus(
+                            c,
+                            tenant,
+                            second).orElseThrow().equals("response_received"));
             assertEquals("timeout", CommandTestFixtures.findStatus(c, tenant, first).orElseThrow());
             try (var s = c.prepareStatement("""
                     SELECT count(*) FROM device_command_responses
@@ -553,10 +613,9 @@ class GatewayCommandCycleIT {
     }
 
     /**
-     * Cenário: 200 dispositivos com associação e ativo próprios; o teste só roda com
-     * {@code TRACKING_TEST_FLEET=200}. Ação: enviar três rajadas em sockets persistentes, uma
-     * por minuto. Resultado: cada rodada é drenada em menos de um minuto, com pacotes,
-     * posições e eventos consistentes e uma única tentativa por pacote.
+     * Cenário: 200 dispositivos com associação e ativo próprios; o teste só roda com {@code TRACKING_TEST_FLEET=200}.
+     * Ação: enviar três rajadas em sockets persistentes, uma por minuto. Resultado: cada rodada é drenada em menos de
+     * um minuto, com pacotes, posições e eventos consistentes e uma única tentativa por pacote.
      *
      * @throws Exception se o ambiente isolado ou os processos do ensaio falharem
      */
@@ -655,10 +714,10 @@ class GatewayCommandCycleIT {
     }
 
     /**
-     * Cenário: dispositivo Teltonika desconhecido na mesma porta do gateway. Ação: enviar login
-     * e lotes Codec 8/8E inválidos e válidos, aprovar a descoberta, reenviar os lotes e
-     * desabilitar o cadastro. Resultado: pendência com metadados, aprovação idempotente, ACKs
-     * dos lotes válidos, recusa após a desabilitação e quatro posições persistidas.
+     * Cenário: dispositivo Teltonika desconhecido na mesma porta do gateway. Ação: enviar login e lotes Codec 8/8E
+     * inválidos e válidos, aprovar a descoberta, reenviar os lotes e desabilitar o cadastro. Resultado: pendência com
+     * metadados, aprovação idempotente, ACKs dos lotes válidos, recusa após a desabilitação e quatro posições
+     * persistidas.
      *
      * @param port    porta TCP atribuída ao gateway de teste
      * @param c       conexão JDBC usada pelo chamador
@@ -671,8 +730,8 @@ class GatewayCommandCycleIT {
         // O login Teltonika usa dois bytes de tamanho (15) seguidos do IMEI em ASCII.
         byte[] login = java.nio.ByteBuffer.allocate(17).putShort((short) 15)
                 .put(imei.getBytes(StandardCharsets.US_ASCII)).array();
-        // Cada lote traz duas posições nos hemisférios sul e oeste. O lote estendido também
-        // inclui um campo de tamanho variável.
+        // Cada lote traz duas posições nos hemisférios sul e oeste. O lote estendido também inclui um campo de tamanho
+        // variável.
         byte[] codec8 = hex.parseHex(
                 "00000000000000430802000001a3185c500000e3fc5e80f268ff00007b001f070019000101ef01000000000001a3185c500100e3fc5e80f268ff00007b001f070019000101ef010000000200005a0c");
         byte[] extended = hex.parseHex(

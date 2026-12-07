@@ -6,7 +6,7 @@ arquivo já executado.
 
 > **Não edite uma migration já aplicada.** Qualquer alteração de bytes, inclusive
 > comentários, muda o checksum e faz `flyway:validate` falhar em bancos
-> existentes. Para evoluir o schema, crie `V11__assunto.sql` (ou a próxima
+> existentes. Para evoluir o schema, crie `V14__assunto.sql` (ou a próxima
 > versão livre) e valide o SQL em uma instância isolada antes do deploy.
 
 O código, os testes e as migrations são a fonte de verdade. Este documento
@@ -27,6 +27,9 @@ real e os testes de integração.
 | V8 | Idempotência | Adiciona `request_key` e o índice único por solicitante, dispositivo e chave. |
 | V9 | Descoberta | Cria `device_discoveries`, a view de pendências e a função de aprovação. |
 | V10 | Sessão entre réplicas | Adiciona `devices.command_session_token`. |
+| V11 | Espera | Inclui `response_received`, sem correlação de sucesso. |
+| V12 | Autorização individual | Registra operador e instante da autorização. |
+| V13 | Cancelamento auditado | Registra operador e instante dos cancelamentos novos. |
 
 ## V1 — cadastro e pacotes brutos
 
@@ -180,3 +183,9 @@ isolado por JVM; as migrations aplicadas por eles são removidas no fim.
 - [Índice da documentação](README.md)
 - [Arquitetura e fluxos](arquitetura.md)
 - [Deploy e operação](deploy.md)
+
+## V11, V12 e V13 — espera, autorização e cancelamento
+
+V11 acrescenta `response_received` aos estados aceitos, sem correlação operacional. V12 acrescenta `authorized_by` e `authorized_at`, ambos nulos ou ambos presentes. V13 acrescenta `cancelled_by` e `cancelled_at`, ambos nulos ou ambos presentes em `cancelled`. Registros históricos não recebem operador inventado. A aplicação registra operador, instante e código fixo em cancelamentos novos.
+
+Aplique incrementalmente pelo Flyway, com gateway anterior parado e destino conferido. Reaplique os grants de runtime após as migrations. Não execute clean nem modifique os arquivos já aplicados.

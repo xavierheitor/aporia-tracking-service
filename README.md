@@ -4,7 +4,7 @@ Serviço de rastreamento GPS em Java 25, Maven, Spring Boot e PostgreSQL 16/Post
 
 | Processo | Responsabilidade |
 | --- | --- |
-| Gateway TCP | Recebe conexões Suntech e Teltonika na porta 5500, identifica equipamentos, mantém as sessões e persiste pacotes brutos. O dispatcher opcional envia comandos pelo socket do equipamento. |
+| Gateway TCP | Recebe conexões Suntech e Teltonika na porta 5500, identifica equipamentos, mantém as sessões e persiste pacotes brutos. O dispatcher nativo envia comandos permitidos pelo socket do equipamento. |
 | Worker | Lê os pacotes persistidos, decodifica mensagens e grava posições, respostas e eventos no banco. |
 | Monitor | Coleta snapshots periódicos das filas persistidas e os publica como gauges no Actuator, sem consultar o banco a cada scrape. |
 
@@ -70,7 +70,7 @@ O arquivo [.env.example](.env.example) mostra a configuração para execução n
 
 O serviço de banco responde pelo nome `postgres` na rede `aporia-tracking-service_backend`. Configure as senhas em `.env`, suba o banco, aplique as migrations, provisione os logins de gateway, worker e monitor e inicie os serviços com a imagem da revisão desejada. As instruções para uma instalação nova ou para migrar dados existentes estão no [guia de deploy](docs/deploy.md).
 
-Para configurar um rastreador, listar pendências e autorizar um equipamento em um tenant, consulte o [guia do gateway TCP](docs/gateway-tcp.md). Para construir a imagem, habilitar o envio da consulta de firmware e acompanhar o emissor, consulte o [guia de deploy](docs/deploy.md).
+Para configurar um rastreador, listar pendências e autorizar um equipamento em um tenant, consulte o [guia do gateway TCP](docs/gateway-tcp.md). Para construir a imagem, configurar a propriedade persistente do dispatcher e acompanhar o emissor, consulte o [guia de deploy](docs/deploy.md).
 
 ## Leitura das migrations
 
@@ -88,6 +88,9 @@ O Flyway aplica os arquivos por versão e confere o checksum de cada migration j
 | V8 | Registra solicitante e chave de requisição para reconhecer repetições da mesma solicitação. |
 | V9 | Separa descoberta de cadastro e promove o equipamento ao tenant escolhido na aprovação administrativa. |
 | V10 | Identifica a sessão TCP que pode reservar comandos para cada dispositivo entre réplicas do gateway. |
+| V11 | Introduz `response_received` para encerrar a espera sem confirmar execução. |
+| V12 | Registra autorização individual com operador e instante. |
+| V13 | Registra operador e instante de cancelamentos novos, preservando os históricos. |
 
 O detalhamento de tabelas, colunas, constraints e índices de cada versão está em [Migrations e schema](docs/migrations.md). Não altere migrations já aplicadas, nem mesmo comentários: o Flyway valida o checksum dos arquivos. Crie uma versão incremental e confirme o schema real antes de escrever o SQL.
 
@@ -119,7 +122,7 @@ A preparação de comandos legados, payloads inválidos e estados históricos fi
 Para incluir as integrações JDBC e TCP, configure `TRACKING_TEST_DB_URL`, `TRACKING_TEST_DB_USER` e `TRACKING_TEST_DB_PASSWORD` para o banco `aporia_tracking_test`. A suíte cria e remove um schema isolado por execução. Os testes que iniciam as JVMs também criam e removem dois logins exclusivos para validar as permissões reais dos serviços. Use uma credencial de teste com permissão para criar roles.
 
 ```sh
-mvn -Plint clean verify '-Dtest=*Test,*IT'
+mvn -Plint clean verify
 ```
 
 ## Testes de carga

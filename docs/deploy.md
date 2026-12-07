@@ -18,7 +18,7 @@ docker compose version
 | `TRACKING_DB_URL`, `TRACKING_DB_USER`, `TRACKING_DB_PASSWORD` | Gateway e worker. A senha é obrigatória. Ao executar no host, defina a URL explicitamente. O exemplo de desenvolvimento usa porta 5437. |
 | `TRACKING_TCP_BIND`, `TRACKING_TCP_PORT` | O listener da JVM usa por padrão `0.0.0.0:5500`. A publicação Docker do host é uma configuração separada. |
 | `TRACKING_PROTOCOL`, `TRACKING_TCP_SESSION_IDLE_SECONDS` | Padrões `auto` e `180`. O modo automático atende Suntech e Teltonika na mesma porta. |
-| `TRACKING_DISPATCH_OWNER_FILE` | Habilita a transmissão de comandos no gateway. Na implantação inicial de telemetria, deixe a variável ausente. |
+| `TRACKING_DISPATCH_OWNER_FILE` | Obrigatório no host: arquivo persistente exclusivo do emissor, com diretório existente. O Compose configura `/app/runtime/dispatch-owner`. |
 | `FLYWAY_URL`, `FLYWAY_USER`, `FLYWAY_PASSWORD` | Usadas pelo processo de migração. A URL deve alcançar o banco a partir de onde o Maven é executado. |
 
 O Compose lê as variáveis do shell ou do arquivo local `.env`. Prepare-o a partir de `.env.example` se ainda não existir, proteja-o no host e forneça as credenciais do ambiente. Para produção, use o mecanismo de segredos da instalação. Nos contêineres, a URL JDBC vem de `TRACKING_CONTAINER_DB_URL`. A JVM iniciada diretamente no host usa `TRACKING_DB_URL`. [Compose da aplicação](../compose.yaml) · [Exemplo de ambiente](../.env.example)
@@ -86,7 +86,7 @@ Aplique os grants a partir da raiz do repositório. O script pode ser reaplicado
 psql -X -1 -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 5437 -U tracking_admin -d aporia_tracking -f docker/postgres/runtime-grants.sql
 ```
 
-Confira a aplicação bem-sucedida até V10 para esta revisão. O gateway e o worker pressupõem o schema instalado. A imagem da aplicação empacota o serviço com os testes pulados no estágio Docker; execute a suíte em banco de teste antes de promover a revisão. [Primeiros passos e testes](primeiros-passos.md)
+Confira a aplicação bem-sucedida até V13 para esta revisão. O gateway e o worker pressupõem o schema instalado. A imagem da aplicação empacota o serviço com os testes pulados no estágio Docker; execute a suíte em banco de teste antes de promover a revisão. [Primeiros passos e testes](primeiros-passos.md)
 
 ```sh
 app up -d gateway worker monitor
@@ -125,21 +125,13 @@ ORDER BY received_at DESC LIMIT 10;
 | Pacote `processed` sem posição nova | Confira se há fix válido, se o quadro era apenas presença/resposta ou se os bytes já foram processados. |
 | Serviço reinicia sem conectar ao banco | Confira a URL dentro do Compose, a rede externa e as credenciais. `localhost` dentro do contêiner aponta para a interface de loopback do próprio contêiner. |
 
-## 6. Habilitar comandos e recuperar uma versão
+## 6. Propriedade do dispatcher e recuperação de versão
 
-Em homologação de comandos, habilite o arquivo do emissor no ambiente do gateway. O volume `gateway-runtime` pertence ao projeto `aporia-tracking-service` e conserva o UUID entre recriações. Só a consulta Suntech de firmware está habilitada pelo catálogo atual.
+O dispatcher é parte obrigatória do gateway. No host, configure `TRACKING_DISPATCH_OWNER_FILE` com um caminho persistente cujo diretório já exista e seja gravável pelo processo. Ausência, caminho vazio, conteúdo inválido, arquivo indisponível ou bloqueio já adquirido impedem a inicialização. Não existe fallback sem dispatcher. No Compose, o caminho `/app/runtime/dispatch-owner` já está configurado e pertence ao volume `gateway-runtime`, preparado para UID 10001 pela imagem.
 
-```sh
-export TRACKING_DISPATCH_OWNER_FILE=/var/lib/aporia-dispatch/owner
-app up -d gateway
-```
+Cada réplica exige seu próprio arquivo e volume persistente, com bloqueios POSIX locais. Não compartilhe um volume entre emissores ativos. Preserve o UUID e o volume nas recriações e atualizações. Comandos Suntech CMD/PRG válidos e autorizados são retransmitidos sem classificação por tipo. A consulta de firmware mantém a dispensa de autorização individual existente. O cliente da futura API é responsável pelos efeitos operacionais do comando enviado.
 
-Para desabilitar o envio, remova a definição também de `.env`, caso tenha sido gravada ali. Deixe a variável ausente, pois um caminho vazio não é um arquivo de propriedade válido. Recrie apenas o gateway com a configuração de telemetria.
-
-```sh
-unset TRACKING_DISPATCH_OWNER_FILE
-app up -d --force-recreate gateway
-```
+Antes desta atualização, pare os gateways anteriores, faça backup recuperável, confirme banco e usuário e aplique as migrations incrementais V11, V12 e V13 com o procedimento da seção 4. Não altere migrations antigas. Reaplique `runtime-grants.sql` com `psql -1 -v ON_ERROR_STOP=1`: ele confere privilégios efetivos e falha caso encontre concessões antigas ou herdadas incompatíveis. O operador deve investigar e corrigir a origem desses privilégios antes de iniciar o gateway. O script não revoga silenciosamente permissões herdadas.
 
 Para voltar o binário, exporte em `TRACKING_RELEASE_IMAGE` a tag anterior **compatível com o schema instalado**, confirme com `app config --images` e recrie os serviços. A troca da imagem preserva as migrations aplicadas. Se a versão anterior exigir outro schema, faça recuperação coordenada a partir de um backup validado em instância isolada. Antes de reativar comandos após restauração, reconcilie as tentativas em curso com o emissor original encerrado. Preserve o arquivo e o volume de propriedade entre recriações.
 
@@ -162,6 +154,8 @@ TRACKING_TEST_FLEET=200 mvn -Plint '-Dtest=GatewayCommandCycleIT#processesTwoHun
 
 No ensaio local de 23/11/2026 em macOS ARM64, JVM 27 com alvo de compilação Java 25 e PostgreSQL/PostGIS de testes, as três rodadas levaram 1,76 s, 1,57 s e 1,37 s. Foram verificadas 600 posições e 600 eventos, com todos os pacotes processados na primeira tentativa. Esta medição curta cobre o envio sincronizado em conexões locais, com o dispatcher habilitado e sem comandos enfileirados.
 
+Na validação de 07/12/2026 com Java 25.0.5.1, o mesmo teste passou com rodadas de 1,02 s, 0,72 s e 0,53 s: 600 posições e 600 eventos reconciliados, sem pacotes restantes ou retentativas. O ensaio usa loopback e não substitui homologação física nem dimensionamento em produção.
+
 **Operação inicial:** um gateway, um worker e o banco. Observe a fila em vários instantes, inclusive durante o pico. A consulta abaixo mede apenas pacotes que já podem ser processados. Retentativas programadas para o futuro ficam fora dessa contagem.
 
 ```sql
@@ -179,7 +173,7 @@ Em operação contínua são **288.000 posições por dia**, ou **8,64 milhões 
 
 Configure um balanceador TCP com IP e porta estáveis, verificação de saúde TCP e um timeout de inatividade superior ao intervalo esperado entre mensagens. Distribua os gateways por hosts distintos para tolerar a queda de um host. Uma conexão permanece no gateway que a aceitou. Após uma queda, o equipamento precisa abrir outra conexão para que o balanceador o encaminhe a uma réplica saudável.
 
-Todas as réplicas devem usar o mesmo PostgreSQL primário. Para atender comandos em qualquer réplica, habilite o dispatcher em cada uma com seu próprio arquivo de proprietário em volume persistente exclusivo. Uma réplica adicional deve iniciar com um volume vazio para gerar seu próprio UUID. Somente a substituta de uma instância encerrada deve reutilizar o volume dela. O Compose fornecido publica uma porta fixa e define um volume de proprietário por projeto. Para usar o mesmo manifesto Compose em vários hosts, execute um projeto por host, configure o endereço publicado para o balanceador e aponte todos para o mesmo banco. Em um único host, atribua a cada réplica um projeto, um volume e uma porta de publicação próprios.
+Todas as réplicas devem usar o mesmo PostgreSQL primário. Para atender comandos em qualquer réplica, configure cada uma com seu próprio arquivo de proprietário em volume persistente exclusivo. Uma réplica adicional deve iniciar com um volume vazio para gerar seu próprio UUID. Somente a substituta de uma instância encerrada deve reutilizar o volume dela. O Compose fornecido publica uma porta fixa e define um volume de proprietário por projeto. Para usar o mesmo manifesto Compose em vários hosts, execute um projeto por host, configure o endereço publicado para o balanceador e aponte todos para o mesmo banco. Em um único host, atribua a cada réplica um projeto, um volume e uma porta de publicação próprios.
 
 Na primeira implantação da V10, pare os gateways antigos, aplique a migration pelo procedimento acima e suba as réplicas atualizadas. Um binário anterior ignora o identificador de sessão. Depois dessa atualização, para manutenção, retire a réplica da rotação, encerre o processo e deixe os equipamentos reconectarem ao IP habitual. Após a queda de um emissor em plena transmissão, outra réplica aceita a telemetria. Para liberar novos comandos para esse equipamento, recupere o emissor com o volume original e reconcilie a tentativa interrompida. O balanceador e o PostgreSQL também precisam de redundância para tolerar a perda desses componentes. [Coordenação entre réplicas](arquitetura.md#coordenação-entre-réplicas)
 

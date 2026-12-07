@@ -159,8 +159,7 @@ services:
       - testing
 
   # Gateway TCP: aceita conexões, identifica equipamentos e persiste pacotes.
-  # O dispatcher só é habilitado quando TRACKING_DISPATCH_OWNER_FILE aponta
-  # para o arquivo persistente de propriedade.
+  # O dispatcher exige seu arquivo persistente de propriedade exclusivo.
   gateway:
     <<: *tracking
 
