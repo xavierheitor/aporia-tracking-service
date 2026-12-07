@@ -533,7 +533,7 @@ class DeviceCommandRepositoryIT {
                                                         connection,
                                                         UUID.randomUUID(),
                                                         fixture.deviceId(),
-                                                        commandId));
+                                                        commandId, UUID.randomUUID()));
 
                         // O tenant proprietário pode cancelar.
                         assertTrue(
@@ -541,7 +541,7 @@ class DeviceCommandRepositoryIT {
                                                         connection,
                                                         fixture.tenantId(),
                                                         fixture.deviceId(),
-                                                        commandId));
+                                                        commandId, UUID.randomUUID()));
 
                         // Um segundo cancelamento não altera o estado.
                         assertFalse(
@@ -549,7 +549,7 @@ class DeviceCommandRepositoryIT {
                                                         connection,
                                                         fixture.tenantId(),
                                                         fixture.deviceId(),
-                                                        commandId));
+                                                        commandId, UUID.randomUUID()));
 
                         connection.commit();
 
@@ -561,6 +561,103 @@ class DeviceCommandRepositoryIT {
                                                         commandId).orElseThrow());
 
                         connection.rollback();
+                }
+        }
+
+        /** Verifica atomicidade, repetição após envio e preservação do primeiro autorizador. */
+        @Test
+        void shouldAtomicallyAuthorizeAndPreserveIdempotentRequest() throws Exception {
+                try (var db = TestDatabase.createDataSource(); var fixture = new TestFixtures(db);
+                                var c = db.getConnection(); var observer = db.getConnection()) {
+                        c.setAutoCommit(false);
+                        UUID principal = UUID.randomUUID();
+                        UUID key = UUID.randomUUID();
+                        UUID operator = UUID.randomUUID();
+                        byte[] payload = FirmwareVersionRequest.encode(fixture.deviceIdentity());
+                        UUID id = repository.enqueueAuthorizedCommand(c, fixture.tenantId(), fixture.deviceId(),
+                                        principal, key, payload, operator).orElseThrow();
+                        assertTrue(CommandTestFixtures.findStatus(observer, fixture.tenantId(), id).isEmpty());
+                        c.commit();
+                        try (var sql = c.prepareStatement("UPDATE device_commands SET status='sent', sent_at=now() WHERE id=?")) {
+                                sql.setObject(1, id);
+                                assertEquals(1, sql.executeUpdate());
+                        }
+                        assertEquals(id, repository.enqueueAuthorizedCommand(c, fixture.tenantId(), fixture.deviceId(),
+                                        principal, key, payload, UUID.randomUUID()).orElseThrow());
+                        try (var sql = c.prepareStatement("SELECT authorized_by FROM device_commands WHERE id=?")) {
+                                sql.setObject(1, id);
+                                try (var row = sql.executeQuery()) {
+                                        assertTrue(row.next());
+                                        assertEquals(operator, row.getObject(1, UUID.class));
+                                }
+                        }
+                        assertThrows(IllegalArgumentException.class, () -> repository.enqueueAuthorizedCommand(c,
+                                        fixture.tenantId(), fixture.deviceId(), principal, key,
+                                        ("CMD;" + fixture.deviceIdentity() + ";03;04;2").getBytes(StandardCharsets.US_ASCII), operator));
+                        c.rollback();
+                }
+        }
+
+        /** Recusa expirados e estados já reservados sem deixar inserções parciais; rollback remove autorização. */
+        @Test
+        void shouldRejectIneligibleAuthorizationAndRollbackAtomicEnqueue() throws Exception {
+                try (var db = TestDatabase.createDataSource(); var fixture = new TestFixtures(db);
+                                var c = db.getConnection()) {
+                        c.setAutoCommit(false);
+                        UUID principal = UUID.randomUUID();
+                        UUID key = UUID.randomUUID();
+                        byte[] payload = FirmwareVersionRequest.encode(fixture.deviceIdentity());
+                        UUID id = repository.enqueueCommand(c, fixture.tenantId(), fixture.deviceId(), principal, key, payload).orElseThrow();
+                        try (var sql = c.prepareStatement("UPDATE device_commands SET created_at=now()-interval '5 minutes', expires_at=now()-interval '1 minute' WHERE id=?")) {
+                                sql.setObject(1, id);
+                                sql.executeUpdate();
+                        }
+                        assertFalse(repository.authorize(c, fixture.tenantId(), fixture.deviceId(), id, principal));
+                        assertThrows(IllegalStateException.class, () -> repository.enqueueAuthorizedCommand(c,
+                                        fixture.tenantId(), fixture.deviceId(), principal, key, payload, principal));
+                        assertEquals("queued", CommandTestFixtures.findStatus(c, fixture.tenantId(), id).orElseThrow());
+                        c.rollback();
+                        UUID fresh = repository.enqueueAuthorizedCommand(c, fixture.tenantId(), fixture.deviceId(), principal,
+                                        UUID.randomUUID(), payload, principal).orElseThrow();
+                        c.rollback();
+                        assertTrue(CommandTestFixtures.findStatus(c, fixture.tenantId(), fresh).isEmpty());
+                        c.rollback();
+                }
+        }
+
+        /** Cancelar não interrompe reservas ou escritas; o primeiro operador permanece auditado. */
+        @Test
+        void shouldAuditCancellationAndRejectInFlightChanges() throws Exception {
+                try (var db = TestDatabase.createDataSource(); var fixture = new TestFixtures(db);
+                                var c = db.getConnection()) {
+                        c.setAutoCommit(false);
+                        UUID id = repository.enqueueCommand(c, fixture.tenantId(), fixture.deviceId(), UUID.randomUUID(),
+                                        UUID.randomUUID(), FirmwareVersionRequest.encode(fixture.deviceIdentity())).orElseThrow();
+                        UUID operator = UUID.randomUUID();
+                        for (String state : java.util.List.of("sending", "transmitting")) {
+                                var point = c.setSavepoint();
+                                try (var sql = c.prepareStatement("UPDATE device_commands SET status=?,claim_token=?,transmission_started_at=now(),claimed_at=now() WHERE id=?")) {
+                                        sql.setString(1, state);
+                                        sql.setObject(2, UUID.randomUUID());
+                                        sql.setObject(3, id);
+                                        sql.executeUpdate();
+                                }
+                                assertFalse(repository.cancel(c, fixture.tenantId(), fixture.deviceId(), id, operator));
+                                assertFalse(repository.authorize(c, fixture.tenantId(), fixture.deviceId(), id, operator));
+                                c.rollback(point);
+                        }
+                        assertTrue(repository.cancel(c, fixture.tenantId(), fixture.deviceId(), id, operator));
+                        assertFalse(repository.cancel(c, fixture.tenantId(), fixture.deviceId(), id, UUID.randomUUID()));
+                        try (var sql = c.prepareStatement("SELECT cancelled_by,cancelled_at,error_code FROM device_commands WHERE id=?")) {
+                                sql.setObject(1, id);
+                                try (var row = sql.executeQuery()) {
+                                        assertTrue(row.next());
+                                        assertEquals(operator, row.getObject(1, UUID.class));
+                                        assertNotNull(row.getObject(2));
+                                        assertEquals("CANCELLED_BY_OPERATOR", row.getString(3));
+                                }
+                        }
+                        c.rollback();
                 }
         }
 

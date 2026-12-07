@@ -977,4 +977,32 @@ class DeviceCommandRecoveryRepositoryIT {
                 }
         }
 
+        /** Um pacote recebido no prazo adia timeout até o commit que publica a resposta do worker. */
+        @Test
+        void shouldWaitForPendingPacketAndPreserveRecoveryRollback() throws Exception {
+                try (var db = TestDatabase.createDataSource(); var fixture = new TestFixtures(db);
+                                var c = db.getConnection()) {
+                        c.setAutoCommit(false);
+                        Instant started = Instant.now().minusSeconds(300);
+                        UUID id = prepareCommand(c, fixture, "sent", started, started.plusSeconds(120));
+                        UUID response = prepareResponse(c, fixture, "RES", started.plusSeconds(30));
+                        UUID packet;
+                        try (var sql = c.prepareStatement("DELETE FROM device_command_responses WHERE id=? RETURNING raw_packet_id")) {
+                                sql.setObject(1, response);
+                                try (var row = sql.executeQuery()) { assertTrue(row.next()); packet = row.getObject(1, UUID.class); }
+                        }
+                        recovery.expireSent(c);
+                        assertEquals("sent", CommandTestFixtures.findStatus(c, fixture.tenantId(), id).orElseThrow());
+                        new DeviceCommandResponseRepository().save(c, fixture.tenantId(), fixture.deviceId(), packet,
+                                        "suntech", "RES", new byte[]{82});
+                        var point = c.setSavepoint();
+                        recovery.completeResponseWait(c);
+                        assertEquals("response_received", CommandTestFixtures.findStatus(c, fixture.tenantId(), id).orElseThrow());
+                        c.rollback(point);
+                        assertEquals("sent", CommandTestFixtures.findStatus(c, fixture.tenantId(), id).orElseThrow());
+                        recovery.completeResponseWait(c);
+                        c.rollback();
+                }
+        }
+
 }

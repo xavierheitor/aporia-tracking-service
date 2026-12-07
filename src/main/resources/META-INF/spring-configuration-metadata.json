@@ -39,8 +39,7 @@
     {
       "name": "tracking.gateway.dispatch-owner-file",
       "type": "java.lang.String",
-      "description": "Arquivo persistente de propriedade do emissor; vazio desabilita o polling de comandos.",
-      "defaultValue": ""
+      "description": "Arquivo persistente obrigatório e exclusivo de cada réplica do gateway."
     },
     {
       "name": "tracking.worker.heartbeat-timeout-seconds",

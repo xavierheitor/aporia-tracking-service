@@ -17,8 +17,8 @@ import software.aporia.tracking.protocol.CommandValidator;
  * final é opcional. Em {@code CMD}, o código da operação tem dois dígitos e os parâmetros extras não podem
  * ser vazios. Em {@code PRG}, cada parâmetro segue {@code código#valor}.</p>
  *
- * <p>Validar CMD/PRG não autoriza executar qualquer operação dessa gramática. O dispatcher aplica uma
- * política mais restrita, hoje limitada à consulta de firmware, antes da escrita TCP.</p>
+ * <p>Validar CMD/PRG não concede autorização de envio. O dispatcher exige autorização individual da
+ * solicitação, preservando a dispensa existente para firmware, sem classificar a operação.</p>
  */
 public final class SuntechCommandValidator
         implements CommandValidator {

@@ -15,7 +15,7 @@ Consulte o [README](README.md) para arquitetura e validação, o [guia do gatewa
 5. **Sem reenvio automático quando o resultado for incerto.** `IOException`, timeout, desconexão ou falha de processo podem ocorrer depois de transmissão parcial.
 6. **`sent` significa apenas escrita local concluída**, não entrega, recebimento ou execução pelo rastreador. A confirmação de aplicação exige resposta de protocolo correlacionada.
 7. **Nenhuma correlação por palpite.** Não associar a resposta ao “último comando” se houver ambiguidade; avaliar serialização por dispositivo e identificadores reais do protocolo.
-8. **Comandos operacionais sensíveis** (por exemplo, imobilização) exigem autorização, validação específica, auditoria e política de execução; não habilitar por padrão.
+8. **Terminal genérico de comandos:** por decisão explícita do mantenedor, retransmitir comandos Suntech CMD/PRG válidos e individualmente autorizados sem catálogo, classificação ou bloqueio por tipo. Preservar a dispensa existente para consulta de firmware. O cliente da futura API é responsável pelo significado e pelos efeitos operacionais do texto enviado; o serviço valida protocolo, identidade, tenant, sessão e auditoria, sem implementar operações específicas.
 9. **Não registrar payloads sensíveis, credenciais, tokens de acesso ou dados pessoais em logs.** Preferir IDs de correlação, tenant, device, comando, estado e código de erro.
 10. **Não alterar migrations já aplicadas.** Criar migration incremental somente quando necessária, após inspecionar o schema real. Nunca apagar dados para fazer um teste passar.
 11. **Não modificar ambientes de desenvolvimento/produção ao testar.** Usar somente `aporia_tracking_test`; confirmar URL, usuário e banco antes de qualquer operação destrutiva.

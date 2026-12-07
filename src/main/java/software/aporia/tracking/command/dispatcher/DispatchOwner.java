@@ -77,8 +77,10 @@ public final class DispatchOwner implements AutoCloseable {
      *                              estiver aberto nesta JVM
      */
     public static synchronized DispatchOwner open(Path path) throws IOException {
+        boolean created = false;
         try {
             Files.createFile(path);
+            created = true;
         } catch (FileAlreadyExistsException existing) {
             // O UUID no arquivo permite recuperar as transmissões deste emissor após
             // reinício.
@@ -97,6 +99,8 @@ public final class DispatchOwner implements AutoCloseable {
                 throw new IOException("DISPATCH_OWNER_IN_USE");
             UUID id;
             if (channel.size() == 0) {
+                // Um arquivo existente vazio pode ser um UUID perdido; nunca substituir sua identidade por palpite.
+                if (!created) throw new IOException("INVALID_DISPATCH_OWNER");
                 id = UUID.randomUUID();
                 var bytes = StandardCharsets.US_ASCII.encode(id.toString());
                 while (bytes.hasRemaining())

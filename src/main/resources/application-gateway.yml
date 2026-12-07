@@ -1,4 +1,4 @@
-# Perfil gateway: listener TCP, sessões dos equipamentos e dispatcher opcional.
+# Perfil gateway: listener TCP, sessões dos equipamentos e dispatcher nativo.
 # A parte comum (pool JDBC, segurança, Actuator e Sentry) vem de application.yml.
 
 server:
@@ -37,9 +37,8 @@ tracking:
     # "auto" detecta Suntech/Teltonika pelo primeiro byte; um valor fixo força
     # um único protocolo.
     protocol: ${TRACKING_PROTOCOL:auto}
-    # Caminho do arquivo exclusivo do emissor. Vazio desabilita o dispatcher,
-    # mantendo apenas a telemetria.
-    dispatch-owner-file: ${TRACKING_DISPATCH_OWNER_FILE:}
+    # Obrigatório: arquivo persistente exclusivo desta réplica, com bloqueio POSIX.
+    dispatch-owner-file: ${TRACKING_DISPATCH_OWNER_FILE}
 
 sentry:
   tags:

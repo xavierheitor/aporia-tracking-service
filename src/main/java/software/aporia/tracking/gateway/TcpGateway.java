@@ -42,7 +42,7 @@ import software.aporia.tracking.storage.packet.JdbcPacketIngestion;
  *
  * <p>
  * Colaboradores: cria um {@link TcpClientHandler} por partida, um {@link SessionRegistry} compartilhado entre recepção
- * e dispatcher e, quando há arquivo de proprietário, um {@link DispatchOwner} que mantém o bloqueio do emissor. O
+ * e dispatcher e um {@link DispatchOwner} que mantém o bloqueio do emissor. O
  * {@link DataSource} é fornecido pela infraestrutura e não pertence ao gateway, que não o fecha.
  * </p>
  *
@@ -77,7 +77,7 @@ public class TcpGateway {
     private final int port;
     /** Protocolo fixo ou {@code auto} para detectar pelo primeiro byte. */
     private final String protocolId;
-    /** Caminho do arquivo do emissor; nulo ou em branco desabilita o polling. */
+    /** Caminho obrigatório do arquivo persistente do emissor. */
     private final String dispatchOwnerFile;
 
     /** Listener publicado pela thread do gateway; nulo antes da primeira partida. */
@@ -101,8 +101,7 @@ public class TcpGateway {
      * @param bindAddress       endereço local em que o listener deve escutar
      * @param port              porta TCP; zero permite ao sistema operacional escolher uma porta livre
      * @param protocolId        protocolo registrado ou {@code auto} para detectar pelo primeiro byte
-     * @param dispatchOwnerFile caminho do arquivo persistente do emissor; nulo ou em branco desabilita o polling de
-     *                          comandos
+     * @param dispatchOwnerFile caminho obrigatório do arquivo persistente do emissor
      * @param metrics           métricas de conexão e ingestão do gateway
      * @param commandMetrics    métricas de despacho e recuperação de comandos
      * @throws NullPointerException se pool, endereço, protocolo, métricas ou métricas de comando forem nulos
@@ -120,7 +119,10 @@ public class TcpGateway {
         this.bindAddress = java.util.Objects.requireNonNull(bindAddress);
         this.port = port;
         this.protocolId = java.util.Objects.requireNonNull(protocolId);
-        this.dispatchOwnerFile = dispatchOwnerFile;
+        this.dispatchOwnerFile = java.util.Objects.requireNonNull(dispatchOwnerFile);
+        if (dispatchOwnerFile.isBlank()) {
+            throw new IllegalArgumentException("DISPATCH_OWNER_FILE_REQUIRED");
+        }
         this.metrics = java.util.Objects.requireNonNull(metrics);
         this.commandMetrics = java.util.Objects.requireNonNull(commandMetrics);
     }
@@ -159,9 +161,7 @@ public class TcpGateway {
         ServerSocket listener = new ServerSocket(port, 50, InetAddress.getByName(bindAddress));
         DispatchOwner owner = null;
         try {
-            if (dispatchOwnerFile != null && !dispatchOwnerFile.isBlank()) {
-                owner = DispatchOwner.open(Path.of(dispatchOwnerFile));
-            }
+            owner = DispatchOwner.open(Path.of(dispatchOwnerFile));
             // A lambda captura uma referência fixa; a thread assume o fechamento desses recursos.
             final DispatchOwner dispatchOwner = owner;
             // Publica o listener e habilita o atendimento antes de iniciar a thread.
@@ -199,7 +199,7 @@ public class TcpGateway {
      * @param listener socket de escuta já aberto por {@link #start()}
      * @param sessions registro compartilhado entre recepção e dispatcher
      * @param handler  responsável por atender as conexões desta partida
-     * @param owner    proprietário com bloqueio adquirido, ou nulo para não enviar comandos
+     * @param owner    proprietário com bloqueio exclusivo adquirido
      */
     private void runGateway(
             ServerSocket listener,
@@ -216,9 +216,7 @@ public class TcpGateway {
                 var polling = Executors.newSingleThreadScheduledExecutor()
         ) {
             try {
-                if (owner != null) {
-                    startCommandPolling(polling, dataSource, sessions, owner, running);
-                }
+                startCommandPolling(polling, dataSource, sessions, owner, running);
                 acceptClients(listener, executor, handler, running, activeClients);
             } finally {
                 running.set(false);

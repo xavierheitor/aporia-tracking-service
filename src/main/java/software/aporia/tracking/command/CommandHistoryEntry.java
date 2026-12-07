@@ -10,7 +10,8 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>
  * O status de despacho está presente nas mensagens de saída. Mensagens recebidas possuem status nulo, pois não
- * representam tentativas de transmissão.
+ * representam tentativas de transmissão. occurredAt é a criação da saída ou recepção da entrada;
+ * transmittedAt é a conclusão da escrita local e permanece nulo antes dela.
  * </p>
  */
 public record CommandHistoryEntry(
@@ -21,7 +22,8 @@ public record CommandHistoryEntry(
         Direction direction,
         String message,
         @Nullable DeviceCommandStatus status,
-        Instant occurredAt) {
+        Instant occurredAt,
+        @Nullable Instant transmittedAt) {
 
     public enum Direction {
         OUTBOUND,

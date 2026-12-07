@@ -14,6 +14,8 @@ import java.util.List;
 import javax.sql.DataSource;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 
 import software.aporia.tracking.protocol.CommandValidatorRegistry;
@@ -292,8 +294,8 @@ class CommandDispatcherIT {
             byte[] valid = FirmwareVersionRequest.encode(fixture.deviceIdentity());
             byte[] programming = ("PRG;" + fixture.deviceIdentity() + ";16;70#60\r")
                     .getBytes(StandardCharsets.US_ASCII);
-            // Nem PRG nem CMD endereçado a outra identidade passam pela política de envio; o comando válido também não
-            // é autorizado por não ter solicitante nem chave de pedido.
+            // PRG sem autorização e CMD endereçado a outra identidade são recusados; a consulta de firmware
+            // sem solicitante e chave também não pode iniciar a transmissão.
             for (byte[] payload : new byte[][] { programming, FirmwareVersionRequest.encode("0000000001"), valid }) {
                 UUID command = enqueue(db, fixture, payload);
                 assertEquals(DELIVERY_FAILED, dispatcher.dispatchNext(fixture.tenantId(), fixture.deviceId()));
@@ -302,7 +304,7 @@ class CommandDispatcherIT {
             // A tentativa falha antes de qualquer byte: por isso o prefixo continua vazio.
             assertEquals(0, prefix.size());
             UUID command = requestFirmware(db, fixture);
-            // A consulta enfileirada pelo fluxo auditado é a única operação liberada para envio.
+            // A consulta de firmware mantém a dispensa de autorização individual, mas exige auditoria.
             assertEquals(DELIVERY_UNKNOWN, dispatcher.dispatchNext(fixture.tenantId(), fixture.deviceId()));
             assertEquals("delivery_unknown", status(db, fixture, command));
             // Não há segundo comando; a fila não pode repetir a tentativa incerta.
@@ -516,8 +518,9 @@ class CommandDispatcherIT {
         }
     }
 
-    @Test
-    void shouldDispatchAuthorizedGenericCommand() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"CMD;%s;03;04;2\r", "PRG;%s;16;70#60\r"})
+    void shouldDispatchAuthorizedGenericCommand(String template) throws Exception {
 
         try (
                 var db = TestDatabase.createDataSource();
@@ -530,7 +533,7 @@ class CommandDispatcherIT {
 
             UUID principal = UUID.randomUUID();
 
-            byte[] payload = ("CMD;" + fixture.deviceIdentity() + ";03;04;2\r").getBytes(StandardCharsets.US_ASCII);
+            byte[] payload = template.formatted(fixture.deviceIdentity()).getBytes(StandardCharsets.US_ASCII);
 
             UUID commandId;
 
@@ -538,21 +541,14 @@ class CommandDispatcherIT {
 
                 connection.setAutoCommit(false);
 
-                commandId = repository.enqueueCommand(
+                commandId = repository.enqueueAuthorizedCommand(
                         connection,
                         fixture.tenantId(),
                         fixture.deviceId(),
                         principal,
                         UUID.randomUUID(),
-                        payload).orElseThrow();
-
-                assertTrue(
-                        repository.authorize(
-                                connection,
-                                fixture.tenantId(),
-                                fixture.deviceId(),
-                                commandId,
-                                principal));
+                        payload,
+                        principal).orElseThrow();
 
                 connection.commit();
             }
@@ -571,13 +567,40 @@ class CommandDispatcherIT {
                             fixture.tenantId(),
                             fixture.deviceId()));
 
-            assertArrayEquals(
-                    payload,
-                    output.toByteArray());
+            assertArrayEquals(payload, output.toByteArray());
 
             assertEquals(
                     "sent",
                     status(db, fixture, commandId));
+        }
+    }
+
+    /** Autorização genérica não permite atingir uma identidade diferente da sessão. */
+    @Test
+    void shouldRejectAuthorizedCommandWithWrongIdentity() throws Exception {
+        try (var db = TestDatabase.createDataSource(); var fixture = new TestFixtures(db);
+                var owner = DispatchOwner.open(directory.resolve("gateway"))) {
+            String otherIdentity = fixture.deviceIdentity().equals("0000000001") ? "0000000002" : "0000000001";
+            UUID id = enqueue(db, fixture,
+                    ("PRG;" + otherIdentity + ";16;70#60\r").getBytes(StandardCharsets.US_ASCII));
+            // SQL de fixture representa uma linha inconsistente que a entrada de produção não aceita.
+            try (var c = db.getConnection(); var sql = c.prepareStatement("""
+                    UPDATE device_commands SET requested_by=?,request_key=?,authorized_by=?,authorized_at=now()
+                    WHERE tenant_id=? AND device_id=? AND id=?
+                    """)) {
+                sql.setObject(1, UUID.randomUUID());
+                sql.setObject(2, UUID.randomUUID());
+                sql.setObject(3, UUID.randomUUID());
+                sql.setObject(4, fixture.tenantId());
+                sql.setObject(5, fixture.deviceId());
+                sql.setObject(6, id);
+                assertEquals(1, sql.executeUpdate());
+            }
+            var output = new ByteArrayOutputStream();
+            var dispatcher = dispatcher(db, owner, fixture, output::writeBytes);
+            assertEquals(DELIVERY_FAILED, dispatcher.dispatchNext(fixture.tenantId(), fixture.deviceId()));
+            assertEquals(0, output.size());
+            assertEquals("delivery_failed", status(db, fixture, id));
         }
     }
 
@@ -683,7 +706,7 @@ class CommandDispatcherIT {
                                 connection,
                                 fixture.tenantId(),
                                 fixture.deviceId(),
-                                first));
+                                first, UUID.randomUUID()));
 
                 connection.commit();
             }

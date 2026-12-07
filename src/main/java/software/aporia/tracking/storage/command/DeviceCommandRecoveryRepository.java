@@ -211,8 +211,10 @@ public final class DeviceCommandRecoveryRepository {
      *
      * <p>
      * Depois do envio, {@code expires_at} funciona como prazo de resposta. A consulta é global, alcança apenas
-     * {@code sent}, limpa o token e grava {@code RESPONSE_TIMEOUT}; repetir após a transição não altera linhas. Não
-     * exige transação explícita nem confirma a transação do chamador.
+     * {@code sent}, limpa o token e grava {@code RESPONSE_TIMEOUT}; repetir após a transição não altera linhas.
+     * Respostas elegíveis impedem timeout. Pacotes pendentes recebidos na janela adiam a decisão até o commit do
+     * worker; indisponibilidade do worker pode prolongar a espera. Não exige transação explícita nem confirma a
+     * transação do chamador.
      * </p>
      *
      * @param connection conexão JDBC usada pelo chamador
@@ -221,10 +223,22 @@ public final class DeviceCommandRecoveryRepository {
      * @throws NullPointerException se a conexão for nula
      */
     public int expireSent(Connection connection) throws SQLException {
-        // Somente comandos já enviados aguardam resposta; o prazo é o expires_at original da solicitação.
+        // O pacote pendente pode conter uma RES recebida no prazo. O commit do worker torna visíveis
+        // a resposta e o estado processado juntos; adiar evita perder a resposta por atraso de processamento.
         try (var statement = connection.prepareStatement("""
-                UPDATE device_commands SET status='timeout', error_code='RESPONSE_TIMEOUT', claim_token=NULL
-                WHERE status='sent' AND expires_at <= now()
+                UPDATE device_commands c SET status='timeout', error_code='RESPONSE_TIMEOUT', claim_token=NULL
+                WHERE c.status='sent' AND c.expires_at <= now()
+                  AND NOT EXISTS (
+                      SELECT 1 FROM device_command_responses r
+                      WHERE r.tenant_id=c.tenant_id AND r.device_id=c.device_id AND r.protocol=c.protocol
+                        AND r.response_type='RES' AND r.received_at >= c.transmission_started_at
+                        AND r.received_at <= c.expires_at
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM raw_packets p
+                      WHERE p.tenant_id=c.tenant_id AND p.device_id=c.device_id AND p.status='pending'
+                        AND p.received_at >= c.transmission_started_at AND p.received_at <= c.expires_at
+                  )
                 """)) {
             return statement.executeUpdate();
         }

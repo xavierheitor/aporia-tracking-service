@@ -1,6 +1,6 @@
 # Arquitetura e fluxos de execução
 
-O gateway é dono das conexões TCP. O worker é dono do processamento da fila de pacotes brutos. O PostgreSQL guarda a passagem de uma etapa para a outra: o gateway pode confirmar a recepção antes de o worker calcular uma posição. O dispatcher opcional compartilha a JVM do gateway para alcançar as sessões em memória. A API HTTP está prevista para uma etapa posterior.
+O gateway é dono das conexões TCP. O worker é dono do processamento da fila de pacotes brutos. O PostgreSQL guarda a passagem de uma etapa para a outra: o gateway pode confirmar a recepção antes de o worker calcular uma posição. O dispatcher nativo compartilha a JVM do gateway para alcançar as sessões em memória. A API HTTP está prevista para uma etapa posterior.
 
 ```mermaid
 flowchart LR
@@ -31,7 +31,7 @@ flowchart LR
 | --- | --- |
 | Thread principal do gateway | Aceita conexões no `ServerSocket` com backlog solicitado de 50. Esse número diz respeito à espera por aceite. Cada socket aceito segue para uma tarefa própria. |
 | Thread virtual por conexão | Lê o socket, alimenta o adaptador e faz a ingestão JDBC. O prazo inicial é de 30 s e a inatividade de uma sessão identificada tem padrão de 180 s. O socket pode permanecer aberto por várias mensagens. |
-| Agendador do dispatcher | Quando habilitado, executa uma rodada de recuperação e percorre as sessões. Aguarda 1 s **após** a rodada para iniciar a próxima. Uma escrita lenta pode atrasar outros dispositivos nessa varredura. |
+| Agendador do dispatcher | Executa uma rodada de recuperação e percorre as sessões. Aguarda 1 s **após** a rodada para iniciar a próxima. Uma escrita lenta pode atrasar outros dispositivos nessa varredura. |
 | Agendador de prazo de escrita | Compartilhado pelas sessões na JVM. Se a escrita exceder 5 s, fecha o socket para desbloquear a operação. A escrita e a invalidação usam o mesmo bloqueio por sessão. |
 | Laço principal do worker | Processa até um pacote por chamada, repete imediatamente após trabalho e dorme 1 s quando a fila está vazia. Após erro no laço, espera 3 s antes de continuar. |
 | Pool JDBC por JVM | Cada processo mantém seu HikariCP com máximo de 10 conexões, mínimo ocioso de 2 e espera de até 3 s por uma conexão. Com um gateway e um worker, reserve capacidade para até 20 conexões da aplicação, além das administrativas. Uma sessão TCP ociosa não exige uma conexão JDBC exclusiva. |
@@ -58,11 +58,27 @@ O evento é persistido em `outbox_events` junto com a posição. O escopo atual 
 
 ## Do comando ao rastreador
 
-O chamador verifica as permissões e chama `DeviceCommandRepository.enqueueFirmwareVersion` dentro de uma transação, com tenant, dispositivo, solicitante e chave da requisição. Repetir a chave para o mesmo solicitante e equipamento devolve o comando original. A fila aceita até dez consultas pendentes por equipamento e cada consulta tem prazo de 120 segundos.
+O terminal recebe bytes genéricos por `DeviceCommandRepository.enqueueCommand`, dentro de uma transação, com tenant, dispositivo, solicitante e chave da requisição. Valida a gramática Suntech, compara a identidade com o cadastro habilitado e normaliza o CR final. Repetir a chave para o mesmo solicitante e equipamento devolve o comando original; bytes diferentes após normalização são recusados com `IDEMPOTENCY_PAYLOAD_MISMATCH`. A fila aceita até dez comandos pendentes por equipamento e cada comando tem prazo de 120 segundos.
+
+O chamador verifica as permissões do operador antes de conceder autorização. `enqueueAuthorizedCommand` reúne entrada e `authorize` na mesma transação; um savepoint desfaz os efeitos da chamada se a concessão falhar. O commit pertence ao chamador. Uma repetição já autorizada mantém operador, instante, conteúdo e estado originais, inclusive após sair da fila. Uma nova concessão exige `queued` e prazo vigente. O gateway somente consulta a autorização persistida, sem privilégios de concedê-la.
+
+O dispatcher funciona como um terminal de mensagens: qualquer comando Suntech CMD/PRG sintaticamente válido, destinado ao dispositivo correto e com autorização individual persistida pode ser transmitido. O serviço não classifica operações nem mantém catálogo ou bloqueio por tipo de comando. A consulta de firmware preserva a dispensa de autorização individual do contrato existente. A autorização refere-se ao envio da mensagem; o cliente da futura API é responsável pelo significado e pelos efeitos operacionais do texto enviado. Não há implementação específica de imobilização ou de outras operações. A validação de protocolo, identidade, sessão, tenant e auditoria permanece obrigatória antes da escrita.
 
 O dispatcher consulta a fila dos equipamentos online. Há no máximo um comando por tenant e dispositivo nos estados `sending`, `transmitting` ou `sent`. Antes do envio, o gateway confere a operação e a identidade da sessão escolhida. A transição de `sending` para `transmitting`, confirmada no banco com o token da reserva, autoriza o início da tentativa. A transação já terminou quando o gateway escreve no socket.
 
 `sent` registra a conclusão da escrita local. Se a escrita falhar após possível envio parcial, ou se o emissor cair antes de persistir o resultado, a tentativa pode terminar em `delivery_unknown`, sem reenvio automático. Uma reserva revogada perde seu token. Para recuperar uma transmissão com proprietário, o emissor precisa deter o bloqueio exclusivo do arquivo persistente. O prazo da solicitação encerra a espera em `sent` como `timeout`. [Operações disponíveis por protocolo](gateway-tcp.md#suporte-por-protocolo)
+
+### Respostas, timeout, cancelamento e histórico
+
+As respostas `RES` e `RPR` são persistidas independentemente, com `command_id` nulo, resultado `unknown`, bytes originais e horário original de recepção. Uma `RES` do mesmo tenant, dispositivo e protocolo encerra a espera de um comando `sent` quando recebida no intervalo inclusivo entre `transmission_started_at` e `expires_at`. `RPR` não encerra a espera. Uma resposta recebida durante `transmitting` pode encerrar a espera após a conclusão local da escrita. `response_received` significa somente encerramento da janela, sem confirmação operacional; `responded` fica reservado a correlação comprovada e não é produzido por este fluxo.
+
+A recuperação primeiro encerra esperas elegíveis e depois aplica timeout. O timeout também verifica a ausência de resposta elegível e de pacotes ainda `pending` recebidos na janela. Isso permite que o worker publique a resposta mesmo após o prazo. Consequência operacional: indisponibilidade ou atraso do worker pode prolongar a espera; monitore sua fila. O commit do processamento publica resposta e estado do pacote juntos. Estados terminais permanecem preservados. Respostas tardias continuam no histórico.
+
+Sem correlação inequívoca, uma resposta atrasada de um comando anterior pode coincidir com a janela de um posterior. O estado `response_received` não elimina essa ambiguidade nem associa registros.
+
+`cancel(connection, tenant, device, command, operator)` altera apenas `queued` ou `sent`, grava `cancelled_by`, `cancelled_at` e o código fixo `CANCELLED_BY_OPERATOR`. A repetição retorna falso e conserva a auditoria original. Não cancela `sending` ou `transmitting` nem interrompe escrita TCP. Após `sent`, cancela somente a espera e libera o próximo comando; não reverte uma operação transmitida. Cancelamentos anteriores à V13 permanecem sem operador conhecido.
+
+`DeviceCommandHistoryRepository.findHistory` une mensagens de saída e entrada preservando seus UUIDs independentes. Retorna de 1 a 500 registros, do mais recente ao mais antigo, com desempate por direção e UUID. `occurredAt` indica criação da saída ou recepção da entrada; `transmittedAt` indica a conclusão local da escrita e é nulo para comandos ainda não enviados e para entradas. Status nulo identifica resposta independente. `toString()` omite o conteúdo.
 
 ## Coordenação entre réplicas
 

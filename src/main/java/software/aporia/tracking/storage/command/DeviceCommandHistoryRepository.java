@@ -12,8 +12,19 @@ import java.util.UUID;
 import software.aporia.tracking.command.CommandHistoryEntry;
 import software.aporia.tracking.command.DeviceCommandStatus;
 
+/** Consulta mensagens independentes em ordem determinística, sempre por tenant e dispositivo. */
 public final class DeviceCommandHistoryRepository {
 
+    /**
+     * Retorna as entradas mais recentes sem interpretar criação como transmissão.
+     * @param connection conexão do chamador
+     * @param tenantId tenant proprietário
+     * @param deviceId dispositivo consultado
+     * @param limit quantidade entre 1 e 500
+     * @return entradas ordenadas por instante, direção e UUID decrescentes
+     * @throws SQLException se a leitura falhar
+     * @throws IllegalArgumentException se o limite for inválido
+     */
     public List<CommandHistoryEntry> findHistory(
             Connection connection,
             UUID tenantId,
@@ -40,7 +51,8 @@ public final class DeviceCommandHistoryRepository {
                         payload,
                         status,
                         'OUTBOUND' AS direction,
-                        created_at AS occurred_at
+                        created_at AS occurred_at,
+                        sent_at AS transmitted_at
                     FROM device_commands
                     WHERE tenant_id = ?
                       AND device_id = ?
@@ -55,7 +67,8 @@ public final class DeviceCommandHistoryRepository {
                         payload,
                         NULL AS status,
                         'INBOUND' AS direction,
-                        received_at AS occurred_at
+                        received_at AS occurred_at,
+                        NULL::timestamptz AS transmitted_at
                     FROM device_command_responses
                     WHERE tenant_id = ?
                       AND device_id = ?
@@ -79,6 +92,7 @@ public final class DeviceCommandHistoryRepository {
                 while (row.next()) {
 
                     String status = row.getString("status");
+                    OffsetDateTime transmittedAt = row.getObject("transmitted_at", OffsetDateTime.class);
 
                     entries.add(
                             new CommandHistoryEntry(
@@ -96,7 +110,8 @@ public final class DeviceCommandHistoryRepository {
                                             : DeviceCommandStatus.fromDatabase(status),
                                     row.getObject(
                                             "occurred_at",
-                                            OffsetDateTime.class).toInstant()));
+                                            OffsetDateTime.class).toInstant(),
+                                    transmittedAt == null ? null : transmittedAt.toInstant()));
                 }
             }
         }

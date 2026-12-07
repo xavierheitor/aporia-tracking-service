@@ -10,6 +10,10 @@ BEGIN
     FOREACH runtime_role IN ARRAY ARRAY['tracking_gateway', 'tracking_worker'] LOOP
         IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = runtime_role
                    AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
+           OR EXISTS (SELECT 1 FROM pg_roles parent
+                      WHERE (parent.rolsuper OR parent.rolcreaterole OR parent.rolcreatedb
+                             OR parent.rolreplication OR parent.rolbypassrls)
+                        AND pg_has_role(runtime_role, parent.oid, 'MEMBER'))
            OR has_database_privilege(runtime_role, current_database(), 'CREATE')
            OR has_schema_privilege(runtime_role, current_schema(), 'CREATE')
            OR has_table_privilege(runtime_role, 'devices', 'INSERT')
@@ -33,7 +37,7 @@ GRANT SELECT, INSERT (protocol, identity, manufacturer, device_type, wire_format
 -- Gateway/dispatcher: altera apenas as colunas do ciclo de envio do comando.
 GRANT SELECT, UPDATE (status, attempts, claimed_at, claim_token, error_code, dispatch_owner,
     transmission_started_at, delivery_unknown_at, sent_at) ON device_commands TO tracking_gateway;
-    -- Dispatcher: verifica a existência de respostas
+-- Dispatcher: verifica a existência de respostas
 -- durante a janela de espera do comando.
 GRANT SELECT (
     tenant_id,
@@ -51,3 +55,50 @@ GRANT SELECT, INSERT ON messages, device_command_responses TO tracking_worker;
 -- last_positions é upsert: o worker pode inserir e atualizar a linha do ativo.
 GRANT INSERT ON positions, outbox_events TO tracking_worker;
 GRANT SELECT, INSERT, UPDATE (position_id, recorded_at, received_at) ON last_positions TO tracking_worker;
+
+-- O timeout aguarda o processamento dos pacotes recebidos dentro da janela, sem ler seus bytes.
+GRANT SELECT (tenant_id, device_id, status, received_at) ON raw_packets TO tracking_gateway;
+
+-- Verifica privilégios efetivos, incluindo herança, PUBLIC e grants antigos de tabela/coluna.
+-- Falha exige correção explícita pelo administrador; não revogamos permissões herdadas silenciosamente.
+DO $$
+DECLARE
+    column_name text;
+BEGIN
+    FOR column_name IN
+        SELECT attname FROM pg_attribute
+        WHERE attrelid='device_commands'::regclass AND attnum > 0 AND NOT attisdropped
+          AND attname <> ALL (ARRAY['status', 'attempts', 'claimed_at', 'claim_token', 'error_code',
+              'dispatch_owner', 'transmission_started_at', 'delivery_unknown_at', 'sent_at'])
+    LOOP
+        IF has_column_privilege('tracking_gateway', 'device_commands', column_name, 'UPDATE') THEN
+            RAISE EXCEPTION 'Gateway pode alterar coluna protegida: %', column_name;
+        END IF;
+    END LOOP;
+    FOR column_name IN
+        SELECT attname FROM pg_attribute
+        WHERE attrelid='devices'::regclass AND attnum > 0 AND NOT attisdropped
+          AND attname <> 'command_session_token'
+    LOOP
+        IF has_column_privilege('tracking_gateway', 'devices', column_name, 'UPDATE') THEN
+            RAISE EXCEPTION 'Gateway pode alterar cadastro protegido: %', column_name;
+        END IF;
+    END LOOP;
+    IF EXISTS (
+        SELECT 1 FROM pg_attribute a
+        WHERE a.attrelid IN ('devices'::regclass, 'device_commands'::regclass,
+                            'device_command_responses'::regclass, 'raw_packets'::regclass)
+          AND a.attnum > 0 AND NOT a.attisdropped
+          AND has_column_privilege('tracking_gateway', a.attrelid, a.attnum,
+              'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION,REFERENCES WITH GRANT OPTION')
+    ) THEN
+        RAISE EXCEPTION 'Gateway pode conceder privilégios de runtime';
+    END IF;
+    IF has_table_privilege('tracking_gateway', 'device_commands', 'INSERT,DELETE,TRUNCATE,TRIGGER,REFERENCES')
+       OR has_column_privilege('tracking_gateway', 'device_command_responses', 'payload', 'SELECT')
+       OR has_column_privilege('tracking_gateway', 'devices', 'enabled', 'UPDATE')
+       OR has_column_privilege('tracking_gateway', 'devices', 'tenant_id', 'UPDATE') THEN
+        RAISE EXCEPTION 'Gateway possui privilégios incompatíveis com o dispatcher';
+    END IF;
+END
+$$;

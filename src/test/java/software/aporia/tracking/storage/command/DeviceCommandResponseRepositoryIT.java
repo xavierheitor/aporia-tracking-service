@@ -16,6 +16,7 @@ import software.aporia.tracking.support.TestDatabase;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -415,6 +416,24 @@ class DeviceCommandResponseRepositoryIT {
                                                 outbound.status());
 
                                 assertNull(inbound.status());
+                                assertNull(outbound.transmittedAt());
+                                assertNull(inbound.transmittedAt());
+                                assertEquals(entries, history.findHistory(connection, tenantId, deviceId, 100));
+                                assertThrows(IllegalArgumentException.class,
+                                                () -> history.findHistory(connection, tenantId, deviceId, 0));
+                                assertThrows(IllegalArgumentException.class,
+                                                () -> history.findHistory(connection, tenantId, deviceId, 501));
+                                assertFalse(outbound.toString().contains(outbound.message()));
+                                var sent = java.time.Instant.now().plusSeconds(1).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
+                                try (var update = connection.prepareStatement("UPDATE device_commands SET status='sent',sent_at=? WHERE id=?")) {
+                                        update.setObject(1, sent.atOffset(java.time.ZoneOffset.UTC));
+                                        update.setObject(2, commandId);
+                                        assertEquals(1, update.executeUpdate());
+                                }
+                                var transmitted = history.findHistory(connection, tenantId, deviceId, 100).stream()
+                                                .filter(entry -> entry.id().equals(commandId)).findFirst().orElseThrow();
+                                assertEquals(outbound.occurredAt(), transmitted.occurredAt());
+                                assertEquals(sent, transmitted.transmittedAt());
 
                                 // Limitação da quantidade de registros.
                                 assertEquals(

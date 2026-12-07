@@ -54,7 +54,7 @@ O teste cria um schema isolado, aplica as migrations e provisiona dois logins te
 Para rodar toda a suíte, incluindo testes de integração com sufixo `IT`, execute:
 
 ```sh
-mvn -Plint clean verify '-Dtest=*Test,*IT'
+mvn -Plint clean verify
 ```
 
 ## 4. Escolher o próximo arquivo

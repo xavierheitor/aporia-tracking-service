@@ -12,7 +12,7 @@ import java.util.UUID;
 import software.aporia.tracking.protocol.suntech.SuntechCommandValidator;
 
 /**
- * Persiste comandos por tenant e dispositivo e controla a idempotência das solicitações de firmware.
+ * Persiste comandos por tenant e dispositivo e controla a idempotência das solicitações genéricas.
  *
  * <p>
  * A entrada pública exige transação aberta, bloqueia a linha do dispositivo e mantém o bloqueio até o commit,
@@ -23,7 +23,7 @@ import software.aporia.tracking.protocol.suntech.SuntechCommandValidator;
 public final class DeviceCommandRepository {
 
     /**
-     * Sob o bloqueio do dispositivo, reaproveita a requisição idempotente ou cria a consulta de firmware auditada na
+     * Sob o bloqueio do dispositivo, reaproveita a requisição idempotente ou cria o comando genérico auditado na
      * transação aberta.
      *
      * <p>
@@ -39,6 +39,7 @@ public final class DeviceCommandRepository {
      * @param deviceId    identificador do equipamento cadastrado
      * @param principalId identificador do solicitante auditado
      * @param requestKey  chave que identifica repetições da mesma solicitação
+     * @param payload     bytes do comando Suntech, normalizados com CR antes da persistência
      * @return UUID da solicitação criada ou existente, ou vazio para dispositivo inelegível
      * @throws SQLException          se a operação JDBC falhar
      * @throws QueueFullException    se a fila já contiver dez consultas pendentes para o equipamento
@@ -139,6 +140,44 @@ public final class DeviceCommandRepository {
                                 principalId,
                                 requestKey));
             }
+        }
+    }
+
+    /**
+     * Enfileira e autoriza na mesma transação, preservando a chave e a autorização originais na repetição.
+     * O chamador verifica a permissão do operador e confirma o commit; recusa desfaz os efeitos desta chamada.
+     *
+     * @param connection transação do chamador
+     * @param tenantId tenant proprietário
+     * @param deviceId destinatário
+     * @param principalId solicitante
+     * @param requestKey chave idempotente
+     * @param payload comando genérico
+     * @param authorizedBy operador autorizado pelo chamador
+     * @return comando criado ou original, ou vazio para dispositivo inelegível
+     * @throws SQLException se o banco falhar
+     * @throws IllegalStateException se a autorização for recusada ou faltar transação
+     */
+    public Optional<UUID> enqueueAuthorizedCommand(Connection connection, UUID tenantId, UUID deviceId,
+            UUID principalId, UUID requestKey, byte[] payload, UUID authorizedBy) throws SQLException {
+        Objects.requireNonNull(authorizedBy);
+        if (connection.getAutoCommit()) throw new IllegalStateException("ENQUEUE_REQUIRES_TRANSACTION");
+        var savepoint = connection.setSavepoint();
+        try {
+            var command = enqueueCommand(connection, tenantId, deviceId, principalId, requestKey, payload);
+            if (command.isPresent() && !authorize(connection, tenantId, deviceId, command.orElseThrow(), authorizedBy)) {
+                throw new IllegalStateException("COMMAND_AUTHORIZATION_REJECTED");
+            }
+            connection.releaseSavepoint(savepoint);
+            return command;
+        } catch (SQLException | RuntimeException error) {
+            try {
+                connection.rollback(savepoint);
+                connection.releaseSavepoint(savepoint);
+            } catch (SQLException rollbackError) {
+                error.addSuppressed(rollbackError);
+            }
+            throw error;
         }
     }
 
@@ -263,6 +302,7 @@ public final class DeviceCommandRepository {
      * @param tenantId   tenant proprietário do comando
      * @param deviceId   equipamento destinatário
      * @param commandId  identificador do comando
+     * @param cancelledBy operador responsável pelo encerramento manual
      * @return verdadeiro quando o cancelamento foi realizado
      * @throws SQLException se a operação JDBC falhar
      */
@@ -270,8 +310,10 @@ public final class DeviceCommandRepository {
             Connection connection,
             UUID tenantId,
             UUID deviceId,
-            UUID commandId) throws SQLException {
+            UUID commandId,
+            UUID cancelledBy) throws SQLException {
 
+        Objects.requireNonNull(cancelledBy);
         Objects.requireNonNull(connection);
         Objects.requireNonNull(tenantId);
         Objects.requireNonNull(deviceId);
@@ -281,7 +323,8 @@ public final class DeviceCommandRepository {
                 UPDATE device_commands
                 SET status = 'cancelled',
                     claim_token = NULL,
-                    error_code = 'CANCELLED_BY_OPERATOR'
+                    error_code = 'CANCELLED_BY_OPERATOR',
+                    cancelled_by = ?, cancelled_at = clock_timestamp()
                 WHERE tenant_id = ?
                   AND device_id = ?
                   AND id = ?
@@ -290,9 +333,10 @@ public final class DeviceCommandRepository {
 
         try (var statement = connection.prepareStatement(sql)) {
 
-            statement.setObject(1, tenantId);
-            statement.setObject(2, deviceId);
-            statement.setObject(3, commandId);
+            statement.setObject(1, cancelledBy);
+            statement.setObject(2, tenantId);
+            statement.setObject(3, deviceId);
+            statement.setObject(4, commandId);
 
             return statement.executeUpdate() == 1;
         }
@@ -302,6 +346,17 @@ public final class DeviceCommandRepository {
      * Registra a autorização de execução de um comando que ainda está aguardando envio.
      *
      * O chamador deve verificar previamente as permissões do operador responsável pela autorização.
+     * Exige transação aberta; uma autorização já existente é reconhecida sem modificar seu operador,
+     * instante ou estado. Novas concessões exigem fila e prazo vigente.
+     *
+     * @param connection transação do chamador
+     * @param tenantId tenant proprietário
+     * @param deviceId destinatário
+     * @param commandId comando a autorizar
+     * @param authorizedBy operador verificado pelo chamador
+     * @return verdadeiro para concessão nova ou já existente, falso para comando inelegível
+     * @throws SQLException se o banco falhar
+     * @throws IllegalStateException se a conexão usar autocommit
      */
     public boolean authorize(
             Connection connection,
@@ -315,6 +370,23 @@ public final class DeviceCommandRepository {
         Objects.requireNonNull(deviceId);
         Objects.requireNonNull(commandId);
         Objects.requireNonNull(authorizedBy);
+
+        if (connection.getAutoCommit()) {
+            throw new IllegalStateException("AUTHORIZATION_REQUIRES_TRANSACTION");
+        }
+        // O bloqueio impede que uma reserva atravesse a leitura idempotente e a concessão.
+        try (var existing = connection.prepareStatement("""
+                SELECT authorized_at FROM device_commands
+                WHERE tenant_id=? AND device_id=? AND id=? FOR UPDATE
+                """)) {
+            existing.setObject(1, tenantId);
+            existing.setObject(2, deviceId);
+            existing.setObject(3, commandId);
+            try (var row = existing.executeQuery()) {
+                if (!row.next()) return false;
+                if (row.getObject(1) != null) return true;
+            }
+        }
 
         String sql = """
                 UPDATE device_commands

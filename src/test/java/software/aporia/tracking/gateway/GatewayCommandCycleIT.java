@@ -174,6 +174,53 @@ class GatewayCommandCycleIT {
         }
     }
 
+    /** Valida permissões efetivas de coluna e operações negadas com o login real do gateway. */
+    @Test
+    void gatewayCannotAuthorizeOrReadResponsePayload() throws Exception {
+        try (var db = TestDatabase.createDataSource();
+                var c = java.sql.DriverManager.getConnection(db.getJdbcUrl(), gatewayLogin, gatewayPassword);
+                var sql = c.createStatement()) {
+            for (String forbidden : List.of(
+                    "UPDATE device_commands SET authorized_by=gen_random_uuid()",
+                    "UPDATE device_commands SET authorized_at=now()",
+                    "UPDATE device_commands SET payload=decode('00','hex')",
+                    "UPDATE device_commands SET requested_by=gen_random_uuid()",
+                    "UPDATE devices SET enabled=true",
+                    "SELECT payload FROM device_command_responses")) {
+                assertEquals("42501", assertThrows(java.sql.SQLException.class,
+                        () -> sql.execute(forbidden)).getSQLState());
+            }
+            try (var row = sql.executeQuery("SELECT tenant_id,device_id,response_type,received_at FROM device_command_responses")) {
+                assertFalse(row.next());
+            }
+        }
+    }
+
+    /** Grants antigos de tabela ou herdados não podem passar pela verificação de deploy. */
+    @Test
+    void rejectsUnsafeEffectivePrivileges() throws Exception {
+        String grants = Files.readString(Path.of("docker/postgres/runtime-grants.sql"))
+                .replace("tracking_gateway", gatewayLogin).replace("tracking_worker", workerLogin);
+        try (var db = TestDatabase.createDataSource(); var c = db.getConnection(); var sql = c.createStatement()) {
+            c.setAutoCommit(false);
+            for (String unsafeGrant : List.of(
+                    "GRANT UPDATE ON device_commands TO " + gatewayLogin,
+                    "GRANT UPDATE (expires_at) ON device_commands TO " + gatewayLogin,
+                    "GRANT UPDATE (identity) ON devices TO " + gatewayLogin,
+                    "GRANT SELECT ON device_commands TO " + gatewayLogin + " WITH GRANT OPTION",
+                    "GRANT UPDATE (authorized_by) ON device_commands TO " + workerLogin
+                            + "; GRANT " + workerLogin + " TO " + gatewayLogin)) {
+                try {
+                    sql.execute(unsafeGrant);
+                    assertEquals("P0001", assertThrows(java.sql.SQLException.class,
+                            () -> sql.execute(grants)).getSQLState());
+                } finally {
+                    c.rollback();
+                }
+            }
+        }
+    }
+
     /**
      * Controla o ciclo de vida de uma JVM iniciada pelo teste.
      *

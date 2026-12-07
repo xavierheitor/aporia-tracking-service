@@ -39,7 +39,7 @@ public class GatewayConfiguration {
      * @param bindAddress       endereço local do listener
      * @param port              porta TCP de escuta
      * @param protocolId        protocolo fixo ou {@code auto}
-     * @param dispatchOwnerFile arquivo persistente do emissor; vazio desabilita o polling
+     * @param dispatchOwnerFile arquivo persistente obrigatório do emissor
      * @return gateway controlado pelo ciclo de vida do Spring
      */
     @Bean
